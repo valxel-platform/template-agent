@@ -5,7 +5,7 @@ description = "Valxel workflow agent template: a durable LangGraph agent with hu
 requires-python = ">=3.12"
 dependencies = [
   "langgraph>=1.2.22,<2",
-  "langgraph-checkpoint-postgres>=3.2,<4",
+  "langgraph-checkpoint-postgres>=3.2.1,<4",
   "psycopg[binary,pool]>=3.3.8",
   "anthropic>=2.4,<3",
   "mcp>=2.3,<3",
