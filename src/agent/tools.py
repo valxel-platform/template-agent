@@ -76,6 +76,15 @@ class McpToolHost:
 
     @classmethod
     def from_settings(cls, settings: Any) -> McpToolHost:
+        # VX-17: in a deployed environment every server is called with a token exchanged for it
+        # alone. A server with no audience would be called with no token at all, so refuse to start.
+        if settings.environment not in ("", "local", "ci"):
+            missing = [s.name for s in settings.mcp_servers if not s.audience]
+            if missing:
+                raise RuntimeError(
+                    f"MCP servers without an audience: {', '.join(missing)}. Every call carries a token "
+                    "exchanged for its one server (VX-17): set each server's audience"
+                )
         return cls(
             {s.name: s.url for s in settings.mcp_servers},
             settings.allowed_tools,
