@@ -8,6 +8,7 @@ error-reports: src/agent/errors.py
 flag-cohorts: src/agent/cohorts.py
 flags: src/agent/flags.py
 image-scan: .github/workflows/ci.yml
+per-server-tokens: src/agent/delegation.py
 json-logs: src/agent/telemetry.py
 post-deploy: .github/workflows/post-deploy.yml
 product-events: src/agent/events.py
