@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     flags_cache_s: float = 30.0  # how long a flag's answer for a caller is reused
     run_scope: str = "agent:run"
     review_scope: str = "agent:review"
+    # The eval harness (evals/): the driver tags its runs with evals_scope; the grader reads any run,
+    # read-only, with evals_read_scope (GET /eval/runs/{id}). Neither starts, decides or sees chats.
+    evals_scope: str = "agent:evals"
+    evals_read_scope: str = "agent:evals-read"
     # Who may see and decide a run: the person or service that started it, and reviewers of the
     # same tenant (the token claim naming the caller's organization; Keycloak organizations).
     tenant_claim: str = "organization"

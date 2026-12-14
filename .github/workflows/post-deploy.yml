@@ -1,11 +1,8 @@
 # Runs after the Valxel SDLC deploys a commit. Every stage checks the deployed agent (up, MCP
-# servers reachable, auth enforced). In dev the evals also run against the real model through
-# the dev LLM gateway: that is the agent's integration suite. Results are posted on the deployed
-# commit as "integration / report", "e2e / report" and "smoke / report".
-#
-# Live evals need the `dev` environment's EVALS_GATEWAY_URL variable and EVALS_GATEWAY_KEY secret
-# (a gateway key for this agent's eval caller, with its own budget). If the gateway is only
-# reachable inside the cluster, run this job on a self-hosted runner there.
+# servers reachable, auth enforced), posted on the deployed commit as "integration / report",
+# "e2e / report" and "smoke / report". The live evals don't run here: the eval driver and grader
+# run inside the product's dev and staging environments, and the SDLC tool reads their verdict
+# (README, "Evals").
 name: post-deploy
 
 on:
@@ -46,9 +43,6 @@ jobs:
       - run: uv sync --locked
       - name: Run the stage's suite
         id: run
-        env:
-          AGENT_GATEWAY_URL: ${{ vars.EVALS_GATEWAY_URL }}
-          AGENT_GATEWAY_KEY: ${{ secrets.EVALS_GATEWAY_KEY }}
         run: |
           case "$STAGE" in
             dev) echo "suite=integration" >> "$GITHUB_OUTPUT" ;;
@@ -58,13 +52,9 @@ jobs:
           esac
           status=0
           uv run python -m evals.smoke --base-url "$BASE_URL" --junit reports/deployed-smoke.xml || status=1
-          if [ "$STAGE" = dev ]; then
-            # Every prompt and model variant; the report decides, with the pass rate it allows.
-            uv run python -m evals.run --live --all-variants --junit reports/deployed-evals.xml || true
-          fi
           exit $status
       - name: Report results
         if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/report.py --context "${{ steps.run.outputs.suite }} / report" --junit 'reports/deployed-*.xml' --min-pass-rate "${{ vars.EVALS_MIN_PASS_RATE || '1' }}"
+        run: python3 .github/scripts/report.py --context "${{ steps.run.outputs.suite }} / report" --junit 'reports/deployed-*.xml'

@@ -20,6 +20,8 @@ TOKENS = {
     "other-runner": {"sub": "svc-billing", "scope": "agent:run", "organization": {"north-clinic": {}}},
     "other-tenant": {"sub": "nurse-9", "scope": "agent:run agent:review", "organization": ["south-clinic"]},
     "self-reviewer": {"sub": "nurse-8", "scope": "agent:run agent:review", "organization": "north-clinic"},
+    "eval-driver": {"sub": "svc-evals", "scope": "agent:run agent:evals", "organization": ["eval-tenant"]},
+    "eval-grader": {"sub": "svc-grader", "scope": "agent:evals-read"},
 }
 
 
@@ -131,7 +133,10 @@ def test_missing_oidc_config_fails_at_start(tools: McpToolHost) -> None:
         create_app(Settings(), model=ScriptedModel([]), tools=tools, checkpointer=InMemorySaver())
 
 
-def test_people_and_changes_are_audited_and_the_run_is_traced(world: World, tools: McpToolHost) -> None:
+def test_people_and_changes_are_audited_and_the_run_is_traced(
+    world: World, tools: McpToolHost, caplog: Any
+) -> None:
+    caplog.set_level("INFO", logger="agent")
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from agent import telemetry
@@ -180,7 +185,13 @@ def test_people_and_changes_are_audited_and_the_run_is_traced(world: World, tool
     # The run's spans are part of the request that started it.
     post = next(s for s in finished if s.name == "POST /runs")
     invoke = next(s for s in finished if s.name == "invoke_agent intake-agent")
+    # What the eval grader listens for: the run and its status, never its content.
+    assert (
+        invoke.attributes and invoke.attributes["valxel.run.id"] and "valxel.run.status" in invoke.attributes
+    )
     assert invoke.context.trace_id == post.context.trace_id
+    # The line the grader's silent alarm counts, with no content.
+    assert any(r.getMessage().startswith("valxel.agent.run_finished agent=") for r in caplog.records)
 
 
 def test_a_decision_that_cant_be_audited_is_not_applied(world: World, tools: McpToolHost) -> None:
@@ -259,3 +270,37 @@ def test_a_retried_event_from_another_tenant_learns_nothing(setup: tuple[TestCli
 
 def test_tools_are_denied_by_default() -> None:
     assert Settings().allowed_tools == []
+
+
+def test_only_the_evals_scope_tags_a_run_and_only_the_grader_reads_any_run(
+    setup: tuple[TestClient, ScriptedModel],
+) -> None:
+    client, _ = setup
+    tag = {"suite": "staging-abc", "case": "referral-complete", "trial": 2}
+    # A caller without the evals scope can't mark its run as a test (and hide it from metrics).
+    refused = client.post("/runs", json={"task": {"text": "Ana Lopez"}, "eval": tag}, headers=auth("runner"))
+    assert refused.status_code == 403
+    # A tag smuggled inside the task is dropped, not trusted.
+    plain = client.post(
+        "/runs", json={"task": {"text": "Ana Lopez", "eval": tag}}, headers=auth("runner")
+    ).json()
+    run = client.post(
+        "/runs",
+        json={"task": {"type": "referral", "text": "Ana Lopez"}, "eval": tag},
+        headers=auth("eval-driver"),
+    ).json()
+    graded = client.get(f"/eval/runs/{run['run_id']}", headers=auth("eval-grader"))
+    assert graded.status_code == 200
+    assert graded.json()["eval"] == tag and graded.json()["task"]["type"] == "referral"
+    assert client.get(f"/eval/runs/{plain['run_id']}", headers=auth("eval-grader")).json()["eval"] is None
+    # The grader reads, and nothing else: no starting runs, no decisions, no runs through /runs.
+    assert client.post("/runs", json={"task": {"text": "x"}}, headers=auth("eval-grader")).status_code == 403
+    assert (
+        client.post(
+            f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth("eval-grader")
+        ).status_code
+        == 403
+    )
+    # Reading any run needs the read scope: a reviewer of another tenant can't use this route.
+    assert client.get(f"/eval/runs/{run['run_id']}", headers=auth("other-tenant")).status_code == 403
+    assert client.get("/eval/runs/nope", headers=auth("eval-grader")).status_code == 404

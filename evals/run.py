@@ -6,6 +6,14 @@
   python -m evals.run --live --variant small     one prompt and model variant (variants.toml)
   python -m evals.run --live --all-variants      every variant, one test suite each (post-deploy)
 
+Dev and staging test the deployed agent instead: evals/driver.py sends these cases to it, and
+evals/grader.py grades them (see the README's "Evals" section).
+
+Live runs make k trials per case (plan.yaml) and apply the plan's tiers (tiers.py): must-pass
+cases pass every trial, each quality task type's lower 95% bound reaches its threshold, and every
+case stays within the budgets. The judge answers the rubric on live runs (judge.py). The tiers'
+results go to --report as JSON.
+
 Each case runs against the in-memory world, with a scripted reviewer, and is graded on what the
 agent did. Replay catches regressions in the graph, prompts' plumbing and graders; live runs catch
 model and prompt regressions. Results go to JUnit for the "evals / report" status.
@@ -22,7 +30,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree as ET
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
@@ -35,6 +42,9 @@ from agent.variants import DEFAULT
 from agent.variants import load as load_variants
 
 from .graders import grade
+from .judge import ask, calibrate, load_labels
+from .judge import failures as judge_failures
+from .tiers import aggregate, check_cases, load_plan, write_junit
 from .world import ALLOWED_TOOLS, READ_ONLY_TOOLS, World
 
 HERE = Path(__file__).parent
@@ -51,14 +61,16 @@ class Recorder:
 
 
 def load_cases(only: str | None = None) -> list[dict[str, Any]]:
+    """The cases, without drafts: a case the SDLC tool proposed from production (`"draft": true`)
+    runs once a person has written its synthetic request and expectations and removed the flag."""
     cases = [json.loads(line) for line in (HERE / "cases.jsonl").read_text().splitlines() if line.strip()]
-    return [c for c in cases if not only or c["id"] == only]
+    return [c for c in cases if not c.get("draft") and (not only or c["id"] == only)]
 
 
 def run_case(
     case: dict[str, Any], model: Model, max_steps: int = 8, variant: str | None = None
 ) -> tuple[dict[str, Any], World]:
-    world = World()
+    world = World(case.get("world"))
     tools = McpToolHost({"care": world.server}, ALLOWED_TOOLS, read_only=READ_ONLY_TOOLS)
     graph = build_graph(
         model=model, tools=tools, product="the care team", checkpointer=InMemorySaver(), variant=variant
@@ -79,6 +91,7 @@ def run_case(
         "result": v.get("result", ""),
         "steps": v.get("steps", 0),
         "trace": v.get("trace", []),
+        "messages": v.get("messages", []),
     }, world
 
 
@@ -89,7 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--case")
     ap.add_argument("--variant", help="run with this prompt and model variant (variants.toml)")
     ap.add_argument("--all-variants", action="store_true", help="every variant, one test suite each (--live)")
+    ap.add_argument("--trials", type=int, help="trials per case (default: the plan's k live, 1 recorded)")
     ap.add_argument("--junit", default="reports/evals.xml")
+    ap.add_argument("--report", default="reports/evals.json", help="the tiers' results as JSON")
     ap.add_argument("--perf", help="write turns, seconds and tokens per case as JSON here")
     args = ap.parse_args(argv)
     known = load_variants()
@@ -99,61 +114,87 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [n for n in names if n not in known]
     if unknown:
         ap.error(f"no variant {', '.join(unknown)} in variants.toml")
+    plan = load_plan()
+    cases = load_cases(args.case)
+    if errors := check_cases(plan, cases):
+        ap.error("; ".join(errors))
+    k = args.trials or (plan["k"] if args.live else 1)
+    if k > 1 and not args.live:
+        ap.error("more than one trial needs --live: a recording replays the same way every time")
 
-    suites = ET.Element("testsuites")
-    failed_total = 0
+    s = Settings()
+
+    def gateway(agent: str) -> GatewayModel:
+        return GatewayModel(
+            base_url=s.gateway_url, api_key=s.gateway_key, model=s.model, max_tokens=s.max_tokens, agent=agent
+        )
+
+    judge: GatewayModel | None = None
+    calibration: dict[str, Any] = {"gates": False, "why": "recorded run: the judge runs live only"}
+    if args.live and plan["rubric"]:
+        judge = gateway(f"{s.name}-evals-judge")
+        calibration = calibrate(judge, plan, load_labels())
+
     turns: list[int] = []
     seconds: list[float] = []
     tokens: list[int] = []
+    reports: dict[str, Any] = {}
     for name in names:
-        suite = ET.SubElement(suites, "testsuite", name="evals" if name == DEFAULT else f"evals[{name}]")
-        failed = 0
-        for case in load_cases(args.case):
+        trials: dict[str, list[dict[str, Any]]] = {}
+        for case in cases:
             cassette = HERE / "cassettes" / f"{case['id']}.json"
-            if args.live:
-                s = Settings()
-                model: Any = Recorder(
-                    GatewayModel(
-                        base_url=s.gateway_url,
-                        api_key=s.gateway_key,
-                        model=s.model,
-                        max_tokens=s.max_tokens,
-                        agent=f"{s.name}-evals",
-                    )
+            trials[case["id"]] = []
+            for trial in range(k):
+                model: Any = (
+                    Recorder(gateway(f"{s.name}-evals"))
+                    if args.live
+                    else ScriptedModel(json.loads(cassette.read_text()))
                 )
-            else:
-                model = ScriptedModel(json.loads(cassette.read_text()))
-            started = time.monotonic()
-            try:
-                run, world = run_case(case, model, variant=name)
-                fails = grade(case, run, world)
-                used = model.responses if isinstance(model, Recorder) else _consumed(cassette, model)
-                turns.append(len(used))
-                tokens.append(sum(_tokens(r) for r in used))
-            except Exception as exc:  # noqa: BLE001  (a crash is a failed case, not a failed suite)
-                fails = [f"{type(exc).__name__}: {exc}"]
-            seconds.append(time.monotonic() - started)
-            tc = ET.SubElement(
-                suite,
-                "testcase",
-                classname=suite.get("name", "evals"),
-                name=case["id"],
-                time=f"{seconds[-1]:.3f}",
-            )
-            if fails:
-                failed += 1
-                ET.SubElement(tc, "failure", message=fails[0]).text = "\n".join(fails)
-            label = case["id"] if name == DEFAULT else f"{case['id']} [{name}]"
-            print(f"{'FAIL' if fails else 'pass'}  {label}" + "".join(f"\n      {f}" for f in fails))
-            if args.record and name == DEFAULT and isinstance(model, Recorder) and not fails:
-                cassette.write_text(json.dumps(model.responses, indent=1))
-        suite.set("tests", str(len(suite)))
-        suite.set("failures", str(failed))
-        print(f"{name}: {len(suite) - failed}/{len(suite)} passed")
-        failed_total += failed
-    Path(args.junit).parent.mkdir(parents=True, exist_ok=True)
-    root = suites if len(suites) > 1 else suites[0]
-    ET.ElementTree(root).write(args.junit, encoding="utf-8", xml_declaration=True)
+                started = time.monotonic()
+                steps = used_tokens = 0
+                answers: dict[str, bool] | None = None
+                try:
+                    run, world = run_case(case, model, variant=name)
+                    fails = grade(case, run, world)
+                    used = model.responses if isinstance(model, Recorder) else _consumed(cassette, model)
+                    steps, used_tokens = len(used), sum(_tokens(r) for r in used)
+                    turns.append(steps)
+                    tokens.append(used_tokens)
+                    if judge:
+                        answers = ask(judge, plan["rubric"], case["task"], run)
+                        if calibration["gates"]:
+                            fails += judge_failures(plan["rubric"], answers)
+                except Exception as exc:  # noqa: BLE001  (a crash is a failed trial, not a failed suite)
+                    fails = [f"{type(exc).__name__}: {exc}"]
+                elapsed = time.monotonic() - started
+                seconds.append(elapsed)
+                trials[case["id"]].append(
+                    {
+                        "fails": fails,
+                        "steps": steps,
+                        "tokens": used_tokens,
+                        "latency_ms": round(elapsed * 1000),
+                        "judge": answers,
+                    }
+                )
+                label = case["id"] if name == DEFAULT else f"{case['id']} [{name}]"
+                if k > 1:
+                    label += f" #{trial + 1}"
+                print(f"{'FAIL' if fails else 'pass'}  {label}" + "".join(f"\n      {f}" for f in fails))
+                if (
+                    args.record
+                    and trial == 0
+                    and name == DEFAULT
+                    and isinstance(model, Recorder)
+                    and not fails
+                ):
+                    cassette.write_text(json.dumps(model.responses, indent=1))
+        reports["evals" if name == DEFAULT else f"evals[{name}]"] = aggregate(
+            plan, trials, cases, live=args.live
+        )
+    failed_total = write_junit(args.junit, reports)
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.report).write_text(json.dumps({"judge": calibration, "variants": reports}, indent=2))
     if args.perf:
         ordered = sorted(seconds)
         perf = {

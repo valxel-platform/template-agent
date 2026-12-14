@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import threading
 import time
 import uuid
@@ -68,8 +69,21 @@ NAMESPACE = uuid.UUID("6f1c2a52-9b7e-4d3f-a0d4-1c5e8b7f2a10")
 Verifier = Callable[[str], dict[str, Any]]
 
 
+EVAL_ID = r"^[A-Za-z0-9._:-]{1,100}$"
+
+
+class EvalTag(BaseModel):
+    """Marks a run the eval driver started: the grader grades it against its case, and its traces
+    say so. Only a caller with the evals scope may set it (evals/driver.py)."""
+
+    suite: str = Field(pattern=EVAL_ID)
+    case: str = Field(pattern=EVAL_ID)
+    trial: int = Field(ge=0, le=100)
+
+
 class RunRequest(BaseModel):
     task: dict[str, Any] = Field(description="What to work on, e.g. {'type': 'referral', 'text': '...'}")
+    eval: EvalTag | None = None
 
 
 class EventRequest(BaseModel):
@@ -240,6 +254,15 @@ class Runner:
                 span.set_attribute("gen_ai.conversation.id", thread)
                 with delegation.acting_for(self.person(thread)), locks.holding(lease):
                     self.graph_for(thread).invoke(payload, self.config(thread))
+                # What the eval grader listens for (evals/grader.py), through the collector.
+                span.set_attribute("valxel.run.id", thread)
+                span.set_attribute("valxel.run.status", self.view(thread, working=False)["status"])
+                # What the grader's silent alarm counts against (platform-resources agent-grader-alarms).
+                log.info("valxel.agent.run_finished agent=%s", os.environ.get("OTEL_SERVICE_NAME", self.name))
+                tag = (self.state(thread).values.get("task") or {}).get("eval") or {}
+                for k in ("suite", "case", "trial"):
+                    if k in tag:
+                        span.set_attribute(f"valxel.eval.{k}", tag[k])
             self._problem(thread, "")
             self.finished.labels(self.view(thread, working=False)["status"]).inc()
         except LeaseLost:
@@ -513,7 +536,12 @@ def create_app(
         body: RunRequest, claims: dict[str, Any] = can_run, idempotency_key: str = Header(default="")
     ) -> dict[str, Any]:
         key = f"{claims.get('sub', '')}:{idempotency_key}" if idempotency_key else str(uuid.uuid4())
-        return start(key, {**body.task, **owner_of(claims, settings.tenant_claim)}, claims)
+        task = {k: v for k, v in body.task.items() if k != "eval"}  # only the field below tags a run
+        if body.eval is not None:
+            if settings.evals_scope not in _scopes(claims):
+                raise HTTPException(403, f"Tagging an eval run needs the {settings.evals_scope} scope.")
+            task["eval"] = body.eval.model_dump()
+        return start(key, {**task, **owner_of(claims, settings.tenant_claim)}, claims)
 
     @app.post("/events", status_code=202)
     def event(body: EventRequest, claims: dict[str, Any] = can_run) -> dict[str, Any]:
@@ -532,6 +560,22 @@ def create_app(
     @app.get("/runs/{run_id}")
     def get_run(run_id: str, claims: dict[str, Any] = can_run) -> dict[str, Any]:
         return owned(run_id, claims)
+
+    can_grade = Depends(caller(settings.evals_read_scope))
+
+    @app.get("/eval/runs/{run_id}")
+    def eval_run(run_id: str, claims: dict[str, Any] = can_grade) -> dict[str, Any]:
+        """For the eval grader (evals/grader.py): any run, read-only, with its task and eval tag."""
+        if not runner.exists(run_id):
+            raise HTTPException(404, "No run with this id.")
+        task = runner.graph.get_state(runner.config(run_id)).values.get("task") or {}
+        return {
+            **runner.view(run_id),
+            "task": {"type": task.get("type", ""), "text": task.get("text", "")},
+            "eval": task.get("eval"),
+            # What the tools returned, for the judge's faithfulness questions (evals/judge.py).
+            "messages": runner.graph.get_state(runner.config(run_id)).values.get("messages") or [],
+        }
 
     @app.post("/runs/{run_id}/decision")
     def decide(run_id: str, body: Decision, claims: dict[str, Any] = can_review) -> dict[str, Any]:

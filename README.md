@@ -150,21 +150,134 @@ The other direction: the agent names itself to the MCP servers it calls (`client
 
 ## Evals
 
-Agents change behavior when the model, the prompt or a tool changes, so they are tested on what
-they do, not only on code paths.
+Agents change behavior when the model, the prompt or a tool changes, and the same input can give a
+different answer twice, so an agent is tested on what it does, many times over. The harness has
+six stages (Valxel ADR 0017):
 
-- `evals/cases.jsonl`: tasks with expectations: tools that must or must not be called, their
-  arguments, status, text the result must contain, identifiers it must not repeat, a step budget.
-- `evals/world.py`: an in-memory, seeded stand-in for the MCP servers.
-- `evals/cassettes/`: recorded model responses.
+1. **Test registry.** `evals/cases.jsonl`: tasks with expectations (tools that must or must not be
+   called, their arguments, status, text the result must contain, identifiers it must not repeat,
+   citations, a step budget). Each case names its `tier` (`must-pass`, `quality` with a
+   `task_type`, or `efficiency`) and `source` (`hand`, `red-team`, `production`). `evals/plan.yaml`
+   is the eval plan approved at the SDLC's G4: k, task types and thresholds, budgets, the judge's
+   rubric, the red-team set. `evals/labels.jsonl` holds runs people answered the rubric for.
+2. **Driver.** Pull requests replay recorded model responses against an in-memory stand-in for the
+   tools (`evals/run.py`, `world.py`, `cassettes/`). Dev and staging test the deployed agent itself
+   (`evals/driver.py`): k trials per case through its API, on a test tenant seeded per trial.
+3. **Grader** (`evals/graders.py`, `judge.py`): deterministic checks of the result, arguments and
+   what changed; trace checks of tool order, never-called tools and the step cap; and a judge that
+   answers the rubric yes or no from the run's own tool results. The judge gates only once it agrees
+   with people's labels often enough (`labels_min` runs, `agreement` in the plan).
+4. **Aggregator** (`evals/tiers.py`): pass^k for must-pass cases (every trial passes); the lower 95%
+   bound of each quality task type's pass rate against its threshold; efficiency against the
+   budgets; pass@k reported, never gated. A threshold needs enough trials to be reachable at all
+   (0.9 takes 35 passing trials), and the report says when it isn't.
+5. **Release gate.** The SDLC tool reads the verdict as a quality suite: `evals / report` on every
+   pull request, the deployed evals after the dev and staging deploys, in G6's evidence.
+6. **Production.** The same grader reads every real run (below), and what fails comes back as
+   proposed cases.
 
-| When | Command | Model | Status |
+| When | What runs | Model | Read by |
 | --- | --- | --- | --- |
-| Every PR (required check) | `uv run python -m evals.run` | recorded | `evals / report` |
-| After deploy to dev | `uv run python -m evals.run --live` | real, through the dev gateway | `integration / report` |
-| Re-record after a prompt change | `uv run python -m evals.run --live --record` | real | |
+| Every PR (required check) | `uv run python -m evals.run` | recorded, once | `evals / report` |
+| After the dev and staging deploys | the eval driver, in the environment | real, k trials | the SDLC tool, from the driver's job |
+| Always, every environment | the eval grader | real (the judge) | signals to the SDLC tool |
+| Re-record after a prompt change | `uv run python -m evals.run --live --record` | real | a person, in the PR |
 
-The pipeline's quality policy reads these statuses like any other suite.
+### Testing the deployed agent
+
+The agent's image carries `evals/`. The platform's agent type runs the grader from it as a second
+deployment beside the agent (`<agent>-evals`, port 8090) in every environment, with its own
+service account, secrets and network policy; in dev and staging the grader also runs the driver
+once each time it starts, against that release.
+
+```
+eval driver --(seed)--> test tenant <--(real MCP servers)-- agent pod --(spans)--> eval grader
+     |                                                         ^                       ^
+     +------(start tagged runs, approve as the test reviewer)--+                       |
+     +-------------------------(ask for the suite's verdict)---------------------------+
+```
+
+- **The driver** (`python -m evals.driver --suite <stage>-<sha>`) seeds the test tenant for each
+  trial, starts the run with `{"eval": {"suite", "case", "trial"}}` (only a caller with
+  `agent:evals` may tag a run), approves or rejects as the test reviewer, waits for the run to end,
+  then asks the grader for the suite's verdict. It never grades. The grader sends the verdict to
+  the SDLC tool (`verdict`, with the release's commit), which gates staging on it (`evals-staging`).
+  `python -m evals.driver --suite <name>` runs it by hand; its exit code is the verdict.
+- **The grader** (`python -m evals.grader`, port 8090) hears when a run ends from the agent's own
+  spans: its OpenTelemetry SDK sends them to the plane's collector and, through a second exporter
+  (`EVALS_OTLP_ENDPOINT`), to its grader. The plane's collector serves every product, so it can't
+  fan out to each agent's grader. The spans carry the run id, its status and eval tag, tokens and
+  time, never content. For what a check
+  reads it fetches the run from `GET /eval/runs/{id}` (scope `agent:evals-read`: any run,
+  read-only, nothing else). A tagged run is graded against its case; a run whose trace never reached
+  the grader fails, so staging proves the production path too.
+- **Seeding.** The product provides the seeder (`EVALS_SEED_URL`, non-production only): it loads
+  the tenant's baseline records and the case's `world` (an injected note, a missing patient) fresh
+  for each trial and answers with the ids it made, which cases use as `{{name}}`. Cases the real
+  tools can't stage (a tool timing out) carry `"graph_only": true` and run only in pull requests.
+
+### In production
+
+The grader checks the must-pass rules on every run, asks the judge on a sample
+(`EVALS_JUDGE_SAMPLE`, 5%) where the product's data class allows it (`EVALS_JUDGE=on`), and keeps
+rolling rates over the last `EVALS_WINDOW` runs. It sends the SDLC tool, with the product's signals
+token, only run ids, rules, task types and tools:
+
+| Kind | When | The tool |
+| --- | --- | --- |
+| `violation` | a must-pass rule broken on any run | incident flow (it may page on-call) |
+| `drift` | a quality or efficiency rate clearly under the plan | incident flow |
+| `case` | a failed judge grade, a guardrail trip | case inbox: a person accepts or drops it; an accepted case comes back as a pull request with its case and seed data. Never pages |
+| `summary` | daily | the monthly eval review, which proposes threshold changes |
+| `verdict` | after the driver's suite, dev and staging | the `evals-staging` gate before G6 |
+
+### Watching the grader
+
+A grader that stops is silent, so the platform watches it, not the SDLC tool. The grader logs fixed
+lines that carry no content, and the agent logs one when a run finishes:
+
+| Line | When |
+| --- | --- |
+| `valxel.evals.alive agent=<agent>` | every 5 minutes |
+| `valxel.evals.graded agent=<agent>` | a run graded |
+| `valxel.evals.signals_failed agent=<agent>` | a send to the SDLC tool failed |
+| `valxel.evals.fetch_failed agent=<agent>` | it couldn't read a run from the agent |
+| `valxel.evals.backlog agent=<agent>` | more than 100 runs waiting |
+| `valxel.agent.run_finished agent=<agent>` | the agent finished a run |
+
+The cloud's log store (CloudWatch Logs, Cloud Logging, Log Analytics) counts them, and each agent's
+`agent-grader-alarms` Resource (platform-resources), which the SDLC tool adds with the agent, raises
+these alarms:
+
+| Alarm | When |
+| --- | --- |
+| `grader-down` | no `alive` line for 15 minutes |
+| `grader-silent` | the agent finished runs in the last 30 minutes and the grader graded none (its spans aren't arriving) |
+| `grader-signals-failing` | a send to the SDLC tool failed in the last 15 minutes |
+| `grader-cant-read-runs` | more than 5 runs it couldn't read in 15 minutes (its client or scope) |
+| `grader-backlog` | more than 100 runs waiting for 15 minutes |
+
+They reach the SDLC tool through the plane's alarm queue like every other alarm: in production,
+on-call; in dev and staging, the environment's health record. The grader's `/metrics` (port 8090,
+labelled with the agent) are for dashboards, and its own traces and JSON logs go to the plane's
+collector like the agent's.
+
+### Setting it up
+
+| Setting | Where | What |
+| --- | --- | --- |
+| A test tenant, its seeder, and two IdP clients: the driver (`agent:run agent:evals`) and the test reviewer (`agent:review`), both in the test tenant | dev, staging | the product's IdP and vault |
+| A grader client (`agent:evals-read`) | every environment | the product's IdP and vault |
+| `EVALS_TOKEN_URL`, `EVALS_{DRIVER,REVIEWER,GRADER}_CLIENT_ID` / `_SECRET`, `EVALS_SEED_URL`, `EVALS_SIGNALS_URL`, `EVALS_SIGNALS_TOKEN` (the product's signals token), `AGENT_GATEWAY_URL` / `_KEY` (an eval caller key on the stage's gateway, for the judge), `EVALS_JUDGE` | every environment | one secret in the product's store at `<project>/<agent>-evals`, read only by the grader's deployment |
+| Egress for the grader to the IdP and the SDLC tool | every environment | `evalsEgressCIDRs` on the environment's binding |
+
+The platform's agent type sets the rest: `AGENT_URL`, `EVALS_ENVIRONMENT`, `EVALS_COMMIT` and
+`EVALS_DRIVE` on the grader, `EVALS_OTLP_ENDPOINT` on the agent, and the policies that let only the
+agent reach the grader and only the grader read the agent's `/eval/runs`.
+
+The keys and clients are the product's, in its own vault; the SDLC tool holds none of them.
+Test-tenant runs carry their eval tag in every span, so dashboards and outcome metrics can leave
+them out.
 
 ## Prompt and model variants
 
@@ -181,10 +294,9 @@ a feature, without a redeploy (`src/agent/variants.py`):
 A run picks its variant once, by the person who started it (or the triggering event), and keeps it
 to the end, across replicas; a conversation keeps the variant of its first message. Every model call
 carries it: the `chat` span's `valxel.variant`, the gateway's `variant` label (so its ledger and spans
-show each variant's tokens and cost), and the run's trace. After the deploy to dev, the evals run
-every variant against the real model, one test suite each (`python -m evals.run --live
---all-variants`); the `integration / report` status counts them all and passes when at least
-`EVALS_MIN_PASS_RATE` of the cases pass (a repository variable, 1 by default). Remove a variant from
+show each variant's tokens and cost), and the run's trace. Before a rollout, run every variant
+against the real model, one test suite each (`python -m evals.run --live --all-variants`); in
+production the grader's rates show each variant on the same signals. Remove a variant from
 `variants.toml` once it is the default or abandoned.
 
 ## Develop
@@ -265,7 +377,7 @@ and metrics stay in OpenChoreo. For PHI products use a Sentry plan under a BAA, 
 CI (`ci.yml`) runs `unit` and `evals`, dependency review and an image build; CodeQL comes from
 the repo's default setup. These are the required checks the Valxel SDLC sets on repos with the
 `agent` role. The SDLC deploys through OpenChoreo and then sends `valxel-deployed`, which runs
-`post-deploy.yml`: the smoke check at every stage, and live evals in dev.
+`post-deploy.yml`: the smoke check at every stage (the live evals run in the environment: see "Evals").
 
 ## Performance tests
 
