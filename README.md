@@ -233,22 +233,34 @@ token, only run ids, rules, task types and tools:
 
 ### Watching the grader
 
-A grader that stops is silent, so it's watched like any service. Its own `/metrics` (port 8090)
-has `evals_up`, spans received, runs graded (tagged or production), failed checks by rule, signals
-sent and failed, runs it couldn't read, judge calls, its queue and when it last graded, all labelled
-with the agent. The platform scrapes it and adds these rules for every agent:
+A grader that stops is silent, so the platform watches it, not the SDLC tool. The grader logs fixed
+lines that carry no content, and the agent logs one when a run finishes:
 
-| Alert | When |
+| Line | When |
 | --- | --- |
-| `evals-down` | no grader reporting for 10 minutes |
-| `evals-silent` | the agent finished runs in the last 30 minutes and the grader graded none (its spans aren't arriving) |
-| `evals-signals-failing` | sends to the SDLC tool keep failing for 15 minutes |
-| `evals-backlog` | more than 100 runs waiting for 15 minutes |
-| `evals-cant-read-runs` | more than 5 runs it couldn't read in 15 minutes (its client or scope) |
+| `valxel.evals.alive agent=<agent>` | every 5 minutes |
+| `valxel.evals.graded agent=<agent>` | a run graded |
+| `valxel.evals.signals_failed agent=<agent>` | a send to the SDLC tool failed |
+| `valxel.evals.fetch_failed agent=<agent>` | it couldn't read a run from the agent |
+| `valxel.evals.backlog agent=<agent>` | more than 100 runs waiting |
+| `valxel.agent.run_finished agent=<agent>` | the agent finished a run |
 
-In production they reach on-call; in dev and staging, the environment's health record. The SDLC tool
-also raises a signal when a grader it has heard from sends nothing for 36 hours. The grader's own
-traces and JSON logs go to the plane's collector like the agent's.
+The cloud's log store (CloudWatch Logs, Cloud Logging, Log Analytics) counts them, and each agent's
+`agent-grader-alarms` Resource (platform-resources), which the SDLC tool adds with the agent, raises
+these alarms:
+
+| Alarm | When |
+| --- | --- |
+| `grader-down` | no `alive` line for 15 minutes |
+| `grader-silent` | the agent finished runs in the last 30 minutes and the grader graded none (its spans aren't arriving) |
+| `grader-signals-failing` | a send to the SDLC tool failed in the last 15 minutes |
+| `grader-cant-read-runs` | more than 5 runs it couldn't read in 15 minutes (its client or scope) |
+| `grader-backlog` | more than 100 runs waiting for 15 minutes |
+
+They reach the SDLC tool through the plane's alarm queue like every other alarm: in production,
+on-call; in dev and staging, the environment's health record. The grader's `/metrics` (port 8090,
+labelled with the agent) are for dashboards, and its own traces and JSON logs go to the plane's
+collector like the agent's.
 
 ### Setting it up
 

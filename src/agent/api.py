@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import threading
 import time
 import uuid
@@ -256,6 +257,8 @@ class Runner:
                 # What the eval grader listens for (evals/grader.py), through the collector.
                 span.set_attribute("valxel.run.id", thread)
                 span.set_attribute("valxel.run.status", self.view(thread, working=False)["status"])
+                # What the grader's silent alarm counts against (platform-resources agent-grader-alarms).
+                log.info("valxel.agent.run_finished agent=%s", os.environ.get("OTEL_SERVICE_NAME", self.name))
                 tag = (self.state(thread).values.get("task") or {}).get("eval") or {}
                 for k in ("suite", "case", "trial"):
                     if k in tag:

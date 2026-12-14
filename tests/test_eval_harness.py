@@ -284,7 +284,8 @@ def test_draft_cases_wait_for_a_person() -> None:
     assert all(not c.get("draft") for c in load_cases())
 
 
-def test_the_grader_reports_its_own_health() -> None:
+def test_the_grader_reports_its_own_health(caplog: Any) -> None:
+    caplog.set_level("INFO", logger="evals.grader")
     from prometheus_client import generate_latest
 
     from evals.grader import Metrics
@@ -325,3 +326,10 @@ def test_the_grader_reports_its_own_health() -> None:
         assert line in text, line
     app = TestClient(grader_app(grader, verify=lambda t: TOKENS[t]))
     assert "evals_up" in app.get("/metrics").text
+    # The fixed lines the cloud's log alarms count (platform-resources agent-grader-alarms).
+    for _ in range(101):
+        grader.todo.put("r1")
+    grader.report()
+    marks = [r.getMessage() for r in caplog.records if r.getMessage().startswith("valxel.evals.")]
+    for what in ("graded", "signals_failed", "fetch_failed", "alive", "backlog"):
+        assert f"valxel.evals.{what} agent=intake-agent" in marks, what

@@ -52,6 +52,7 @@ from .live import TraceWorld, fill
 from .tiers import aggregate, wilson_lower
 
 log = logging.getLogger("evals.grader")
+BACKLOG = 100  # runs waiting before the grader says it is behind
 ENDED = ("done", "stopped", "failed")
 Fetch = Callable[[str], dict[str, Any]]
 Send = Callable[[dict[str, Any]], None]
@@ -152,6 +153,7 @@ class Grader:
                 return fetch(run_id)
             except Exception:
                 self.m.fetch_errors.labels(self.m.agent).inc()
+                self.mark("fetch_failed")
                 raise
 
         return get
@@ -165,8 +167,20 @@ class Grader:
         self.m.judge.labels(self.m.agent, "answered").inc()
         return answers
 
+    def mark(self, what: str) -> None:
+        """The fixed lines the cloud's log alarms count (platform-resources agent-grader-alarms):
+        never content, so they're safe in any log store."""
+        log.info("valxel.evals.%s agent=%s", what, self.m.agent)
+
+    def report(self) -> None:
+        """Every 5 minutes: alive, and backed up when more than 100 runs wait."""
+        self.mark("alive")
+        if self.todo.qsize() > BACKLOG:
+            self.mark("backlog")
+
     def _graded(self, kind: str, fails: list[str]) -> None:
         a = self.m.agent
+        self.mark("graded")
         self.m.graded.labels(a, kind).inc()
         self.m.last.labels(a).set_to_current_time()
         for f in fails:
@@ -332,6 +346,7 @@ class Grader:
             self.m.signals.labels(self.m.agent, kind, "sent").inc()
         except Exception:
             self.m.signals.labels(self.m.agent, kind, "failed").inc()
+            self.mark("signals_failed")
             log.exception("could not send a %s signal", kind)
 
     def summary(self) -> dict[str, Any]:
@@ -498,8 +513,6 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
         calibration = calibrate(judge, plan, load_labels())
     agent_name = env.get("EVALS_AGENT") or s.name
     telemetry.setup_logging(f"{agent_name}-evals")
-    agent_name = env.get("EVALS_AGENT") or s.name
-    telemetry.setup_logging(f"{agent_name}-evals")
     grader = Grader(
         plan,
         load_cases(),
@@ -521,9 +534,16 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
                 grader.m.signals.labels(grader.m.agent, "summary", "sent").inc()
             except Exception:
                 grader.m.signals.labels(grader.m.agent, "summary", "failed").inc()
+                grader.mark("signals_failed")
                 log.exception("could not send the summary")
 
+    def alive() -> None:
+        while True:
+            grader.report()
+            time.sleep(300)
+
     threading.Thread(target=daily, daemon=True).start()
+    threading.Thread(target=alive, daemon=True).start()
 
     if env.get("EVALS_DRIVE") == "true":
         # Dev and staging: test this release once the agent is ready, and tell the SDLC tool.
