@@ -157,11 +157,26 @@ they do, not only on code paths.
   arguments, status, text the result must contain, identifiers it must not repeat, a step budget.
 - `evals/world.py`: an in-memory, seeded stand-in for the MCP servers.
 - `evals/cassettes/`: recorded model responses.
+- `evals/plan.yaml`: the eval plan approved at the SDLC's G4 (trials, task types and thresholds,
+  budgets, the judge's rubric, the red-team set). Each case names its `tier` (`must-pass`,
+  `quality` with a `task_type`, or `efficiency`) and `source` (`hand`, `red-team`, `production`);
+  a red-team case can seed what a tool returns with `world` (an injected instruction, say).
+- `evals/labels.jsonl`: runs people answered the rubric for, which calibrate the judge.
+
+Live runs make k trials per case and apply the tiers (`evals/tiers.py`): a must-pass case passes
+only if every trial does (pass^k); a quality task type passes when the lower 95% bound of its
+trials' pass rate reaches its threshold (pass@k is reported, never gated); every case stays within
+the budgets. A threshold needs enough trials to be reachable at all (0.9 takes 35 passing trials),
+and the report says when it isn't. The judge (`evals/judge.py`) answers the rubric from the run's
+own tool results; its answers fail runs only once `labels.jsonl` holds `labels_min` runs and it
+agrees with people at least as often as the plan asks. Recorded runs replay once and every case
+must pass. The tiers' results go to `reports/evals.json`.
 
 | When | Command | Model | Status |
 | --- | --- | --- | --- |
 | Every PR (required check) | `uv run python -m evals.run` | recorded | `evals / report` |
 | After deploy to dev | `uv run python -m evals.run --live` | real, through the dev gateway | `integration / report` |
+| After deploy to staging | `uv run python -m evals.run --live --stage staging` | real, k trials | `evals-staging / report` |
 | Re-record after a prompt change | `uv run python -m evals.run --live --record` | real | |
 
 The pipeline's quality policy reads these statuses like any other suite.
