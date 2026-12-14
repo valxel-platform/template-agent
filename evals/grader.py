@@ -354,7 +354,7 @@ def drive_release(agent: str, http: Any, send: Send, wait_s: float = 600) -> dic
         time.sleep(5)
     suite = f"{env.get('EVALS_ENVIRONMENT', 'env')}-{commit[:12] or int(time.time())}"
     try:
-        failed, verdict = driver.run_suite(suite)
+        failed, verdict = driver.run_suite(suite, junit="/tmp/evals-live.xml")  # noqa: S108  (read-only root)
     except Exception as exc:
         log.exception("the eval driver failed")
         failed, verdict = -1, {"error": f"{type(exc).__name__}: {exc}"}

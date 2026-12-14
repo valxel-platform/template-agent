@@ -15,7 +15,8 @@ from agent.model import ScriptedModel
 from agent.settings import Settings
 from agent.tools import McpToolHost
 from evals.driver import drive
-from evals.grader import Grader, create_app as grader_app, rule_failures, spans_of
+from evals.grader import Grader, rule_failures, spans_of
+from evals.grader import create_app as grader_app
 from evals.live import Seeder, TraceWorld, fill
 from evals.tiers import load_plan
 
@@ -268,7 +269,7 @@ def test_the_grader_drives_the_release_once_and_sends_the_verdict(monkeypatch: A
         "cases": {"rt": {"fails": ["trial 1: called delete_task, which it must not"]}, "ok": {"fails": []}},
         "task_types": {},
     }
-    monkeypatch.setattr(evals.driver, "run_suite", lambda suite: (1, {"report": report}))
+    monkeypatch.setattr(evals.driver, "run_suite", lambda suite, **kw: (1, {"report": report}))
     ready = type("R", (), {"status_code": 200})()
     http = type("H", (), {"get": lambda self, url: ready})()
     sent: list[dict[str, Any]] = []
