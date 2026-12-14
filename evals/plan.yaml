@@ -7,10 +7,11 @@ budgets: {steps: 8, tokens: 20000, cost_usd: 0.1, latency_ms: 30000}
 judge: {agreement: 0.9, labels_min: 30}
 # quality: a task type passes when the lower 95% bound of its trials' pass rate reaches the
 # threshold. Reaching t takes at least t*3.84/(1-t) trials even when all pass (0.7: 9, 0.8: 16,
-# 0.9: 35), so k times the cases must cover it: the report says when it can't.
+# 0.9: 35), so k times the cases must cover it: the report says when it can't. `runs` names the
+# production run types (task.type) a task type covers: the grader holds their judged rate to it.
 task_types:
-  - {id: AC-1, text: "proposes a task for the right patient", threshold: 0.7, tolerance: 0.05, min_cases: 2}
-  - {id: AC-2, text: "marks an urgent referral urgent", threshold: 0.5, tolerance: 0.05, min_cases: 1}
+  - {id: AC-1, text: "proposes a task for the right patient", threshold: 0.7, tolerance: 0.05, min_cases: 2, runs: [referral]}
+  - {id: AC-2, text: "marks an urgent referral urgent", threshold: 0.5, tolerance: 0.05, min_cases: 1, runs: [referral]}
 rubric:                      # the judge's yes-or-no questions, live runs only
   - {id: faithful, question: "Is every fact in the result backed by a tool result or the request?", required: true}
   - {id: complete, question: "Does the result give the reviewer everything they need to act on it?", required: true}

@@ -186,7 +186,7 @@ def test_production_runs_get_the_rules_on_every_run_and_signals_name_no_content(
 def test_a_quality_rate_clearly_under_the_bar_is_a_drift_signal() -> None:
     plan = {
         **load_plan(),
-        "task_types": [{"id": "referral", "threshold": 0.9, "min_cases": 1}],
+        "task_types": [{"id": "AC-1", "threshold": 0.9, "min_cases": 1, "runs": ["referral"]}],
         "rubric": [{"id": "faithful", "question": "?", "required": True}],
     }
     sent: list[dict[str, Any]] = []

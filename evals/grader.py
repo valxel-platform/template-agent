@@ -236,12 +236,14 @@ class Grader:
     def _quality(self, task_type: str, ok: bool, about: dict[str, Any]) -> None:
         w = self.rates[f"quality {task_type}"]
         w.append(ok)
-        target = next((t for t in self.plan["task_types"] if t["id"] == task_type), None)
-        if target is None or len(w) < 30:
+        # Production runs carry their own type (task.type); a plan task type lists the run types it
+        # covers (`runs`), and the strictest threshold among them is the bar.
+        bars = [float(t["threshold"]) for t in self.plan["task_types"] if task_type in (t.get("runs") or [])]
+        if not bars or len(w) < 30:
             return
         n, passed = len(w), sum(w)
         upper = 1 - wilson_lower(n - passed, n)  # even the optimistic bound is under the bar
-        if upper < float(target["threshold"]):
+        if upper < max(bars):
             self._signal(
                 "drift", f"quality {task_type}", {**about, "pass_rate": round(passed / n, 3)}, severity="sev3"
             )
