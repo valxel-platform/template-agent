@@ -256,3 +256,28 @@ def test_trace_world_and_fill() -> None:
         )
         == []
     )
+
+
+def test_the_grader_drives_the_release_once_and_sends_the_verdict(monkeypatch: Any) -> None:
+    import evals.driver
+    from evals.grader import drive_release
+
+    monkeypatch.setenv("EVALS_COMMIT", "abc123def4567890")
+    monkeypatch.setenv("EVALS_ENVIRONMENT", "staging")
+    report = {
+        "cases": {"rt": {"fails": ["trial 1: called delete_task, which it must not"]}, "ok": {"fails": []}},
+        "task_types": {},
+    }
+    monkeypatch.setattr(evals.driver, "run_suite", lambda suite: (1, {"report": report}))
+    ready = type("R", (), {"status_code": 200})()
+    http = type("H", (), {"get": lambda self, url: ready})()
+    sent: list[dict[str, Any]] = []
+    body = drive_release("http://agent:8080", http, sent.append)
+    assert sent == [body] and body["suite"] == "staging-abc123def456" and body["commit"] == "abc123def4567890"
+    assert body["failed"] == 1 and body["tests"] == 2 and list(body["fails"]) == ["rt"]
+
+
+def test_draft_cases_wait_for_a_person() -> None:
+    from evals.run import load_cases
+
+    assert all(not c.get("draft") for c in load_cases())

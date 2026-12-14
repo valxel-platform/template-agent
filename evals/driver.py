@@ -6,8 +6,9 @@ For every case in cases.jsonl and each of k trials (plan.yaml): seed the test te
 start a run through the agent's API tagged with its suite, case and trial, approve or reject its
 proposed changes as the test reviewer (the case's `review`), and wait for it to end. Then it hands
 the grader (grader.py) the list of runs and waits for its verdict on the suite, which it writes as
-JUnit and JSON and returns as its exit code. The SDLC tool runs it after each deploy and reads that
-outcome as the stage's eval suite (`integration` in dev, `evals-staging` in staging).
+JUnit and JSON and returns as its exit code. In dev and staging the grader runs it once each
+time it starts (EVALS_DRIVE=true, set by the platform's agent type) and sends the verdict to the
+SDLC tool, which gates staging on it (`evals-staging`).
 
 It never grades: the grader does, from the same spans and run records it reads in production.
 Cases marked `"graph_only": true` (what the real tools can't stage, such as a tool timing out) run
@@ -15,7 +16,7 @@ only in the pull-request checks (run.py).
 
 Settings, all from the environment the product gives the job:
   AGENT_URL           the deployed agent, e.g. http://intake-agent:8080
-  EVALS_GRADER_URL    the grader, e.g. http://intake-agent-evals:8090
+  EVALS_GRADER_URL    the grader (default: this pod's, http://127.0.0.1:8090)
   EVALS_SEED_URL      the product's test-tenant seeder (live.py)
   EVALS_TOKEN_URL     the product IdP's token endpoint
   EVALS_DRIVER_CLIENT_ID / _SECRET      starts tagged runs: agent:run agent:evals
@@ -89,23 +90,19 @@ def drive(
     return run_id, ids  # still going: the grader counts it as not finished in time
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--suite", required=True, help="e.g. staging-<commit sha>; names the runs and the report")
-    ap.add_argument("--trials", type=int)
-    ap.add_argument("--case")
-    ap.add_argument("--junit", default="reports/evals-live.xml")
-    ap.add_argument("--report", default="reports/evals-live.json")
-    args = ap.parse_args(argv)
+def run_suite(
+    suite: str, *, trials: int | None = None, only: str | None = None, junit: str = "", report: str = ""
+) -> tuple[int, dict[str, Any]]:
+    """Every case k times against the deployed agent; the grader's verdict and how many rows failed."""
     plan = load_plan()
-    cases = [c for c in load_cases(args.case) if not c.get("graph_only")]
+    cases = [c for c in load_cases(only) if not c.get("graph_only")]
     if errors := check_cases(plan, cases):
-        ap.error("; ".join(errors))
-    k = args.trials or plan["k"]
+        raise ValueError("; ".join(errors))
+    k = trials or plan["k"]
     env = os.environ
-    agent, grader = env.get("AGENT_URL", "").rstrip("/"), env.get("EVALS_GRADER_URL", "").rstrip("/")
-    if not agent or not grader:
-        ap.error("set AGENT_URL and EVALS_GRADER_URL")
+    agent, grader = env.get("AGENT_URL", "").rstrip("/"), env.get("EVALS_GRADER_URL", "http://127.0.0.1:8090")
+    if not agent:
+        raise ValueError("set AGENT_URL")
     run_timeout = float(env.get("EVALS_RUN_TIMEOUT_S", "300"))
     suite_timeout = float(env.get("EVALS_SUITE_TIMEOUT_S", "900"))
     with httpx.Client(timeout=30) as http:
@@ -120,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                     run_id, ids = drive(
                         case,
                         trial,
-                        args.suite,
+                        suite,
                         agent=agent,
                         http=http,
                         driver=driver,
@@ -133,20 +130,36 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"FAIL  {case['id']} #{trial + 1}: {exc}")
                 sent.append({"case": case["id"], "trial": trial, "run_id": run_id, "ids": ids})
         auth = {"Authorization": f"Bearer {driver.get()}"}
-        http.post(f"{grader}/suites/{args.suite}", json={"runs": sent}, headers=auth).raise_for_status()
+        grader = grader.rstrip("/")
+        http.post(f"{grader}/suites/{suite}", json={"runs": sent}, headers=auth).raise_for_status()
         deadline = time.monotonic() + suite_timeout
         while True:
             final = time.monotonic() > deadline
-            verdict = http.get(
-                f"{grader}/suites/{args.suite}", params={"final": int(final)}, headers=auth
-            ).json()
+            verdict = http.get(f"{grader}/suites/{suite}", params={"final": int(final)}, headers=auth).json()
             if verdict.get("complete") or final:
                 break
             time.sleep(5)
-    report = verdict["report"]
-    failed = write_junit(args.junit, {"evals-live": report})
-    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.report).write_text(json.dumps(verdict, indent=2))
+    failed = write_junit(junit or "reports/evals-live.xml", {"evals-live": verdict["report"]})
+    if report:
+        Path(report).parent.mkdir(parents=True, exist_ok=True)
+        Path(report).write_text(json.dumps(verdict, indent=2))
+    return failed, verdict
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--suite", required=True, help="e.g. staging-<commit sha>; names the runs and the report")
+    ap.add_argument("--trials", type=int)
+    ap.add_argument("--case")
+    ap.add_argument("--junit", default="reports/evals-live.xml")
+    ap.add_argument("--report", default="reports/evals-live.json")
+    args = ap.parse_args(argv)
+    try:
+        failed, verdict = run_suite(
+            args.suite, trials=args.trials, only=args.case, junit=args.junit, report=args.report
+        )
+    except ValueError as exc:
+        ap.error(str(exc))
     print(json.dumps({"suite": args.suite, "failed": failed, "judge": verdict.get("judge")}))
     return 1 if failed else 0
 

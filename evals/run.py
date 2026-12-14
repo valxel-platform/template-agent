@@ -61,8 +61,10 @@ class Recorder:
 
 
 def load_cases(only: str | None = None) -> list[dict[str, Any]]:
+    """The cases, without drafts: a case the SDLC tool proposed from production (`"draft": true`)
+    runs once a person has written its synthetic request and expectations and removed the flag."""
     cases = [json.loads(line) for line in (HERE / "cases.jsonl").read_text().splitlines() if line.strip()]
-    return [c for c in cases if not only or c["id"] == only]
+    return [c for c in cases if not c.get("draft") and (not only or c["id"] == only)]
 
 
 def run_case(

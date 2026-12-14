@@ -7,6 +7,7 @@ OpenTelemetry collector) needs nothing service-specific:
     OTEL_EXPORTER_OTLP_ENDPOINT       the data plane's collector, e.g. http://otel-collector:4318
     OTEL_TRACES_SAMPLER(_ARG)         default: parentbased_always_on (the collector samples)
     OTEL_RESOURCE_ATTRIBUTES          e.g. service.namespace=emr,deployment.environment.name=staging
+    EVALS_OTLP_ENDPOINT               the agent's eval grader, which gets the same spans
 
 Without an endpoint, spans are still created (so logs carry trace ids) but not exported.
 Incoming HTTP (FastAPI), outgoing HTTP (httpx, requests) and Postgres (psycopg) are traced, and
@@ -88,6 +89,14 @@ def setup(service: str, *, app: Any = None, exporter: Any = None) -> TracerProvi
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
             provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+        if exporter is None and os.environ.get("EVALS_OTLP_ENDPOINT"):
+            # The same spans to this agent's eval grader too (evals/grader.py, set by the platform's
+            # agent type). The plane's collector is shared by every product, so it can't fan out to
+            # each agent's grader; the SDK can. The spans carry no content (graph.py, api.py).
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+            grader = OTLPSpanExporter(endpoint=os.environ["EVALS_OTLP_ENDPOINT"].rstrip("/") + "/v1/traces")
+            provider.add_span_processor(BatchSpanProcessor(grader))
         trace.set_tracer_provider(provider)
         _instrument_clients()
         _configured = True

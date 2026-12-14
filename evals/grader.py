@@ -26,6 +26,7 @@ Two kinds of run:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -338,6 +339,44 @@ def create_app(
     return app
 
 
+def drive_release(agent: str, http: Any, send: Send, wait_s: float = 600) -> dict[str, Any]:
+    """The driver, once per start, for this release: waits for the agent, runs the suite through
+    this grader, and sends the verdict (no content: counts and failure reasons by case)."""
+    from . import driver
+
+    env = os.environ
+    commit = env.get("EVALS_COMMIT", "")
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        with contextlib.suppress(Exception):  # not up yet
+            if http.get(f"{agent}/readyz").status_code == 200:
+                break
+        time.sleep(5)
+    suite = f"{env.get('EVALS_ENVIRONMENT', 'env')}-{commit[:12] or int(time.time())}"
+    try:
+        failed, verdict = driver.run_suite(suite)
+    except Exception as exc:
+        log.exception("the eval driver failed")
+        failed, verdict = -1, {"error": f"{type(exc).__name__}: {exc}"}
+    report = verdict.get("report") or {}
+    body = {
+        "kind": "verdict",
+        "suite": suite,
+        "commit": commit,
+        "failed": failed,
+        "tests": len(report.get("cases") or {}) + len(report.get("task_types") or {}),
+        "fails": {
+            k: v["fails"]
+            for k, v in {**(report.get("cases") or {}), **(report.get("task_types") or {})}.items()
+            if v.get("fails")
+        },
+        "error": verdict.get("error", ""),
+    }
+    log.info("valxel.evals %s", json.dumps(body))
+    send(body)
+    return body
+
+
 def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
     import httpx
     import uvicorn
@@ -367,7 +406,11 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
         if not url:
             log.warning("EVALS_SIGNALS_URL isn't set; not sent: %s", body.get("kind"))
             return
-        body = {**body, "agent": s.name, "environment": env.get("EVALS_ENVIRONMENT", "")}
+        body = {
+            **body,
+            "agent": env.get("EVALS_AGENT") or s.name,
+            "environment": env.get("EVALS_ENVIRONMENT", ""),
+        }
         http.post(
             url, json=body, headers={"Authorization": f"Bearer {env['EVALS_SIGNALS_TOKEN']}"}
         ).raise_for_status()
@@ -403,6 +446,10 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
                 log.exception("could not send the summary")
 
     threading.Thread(target=daily, daemon=True).start()
+
+    if env.get("EVALS_DRIVE") == "true":
+        # Dev and staging: test this release once the agent is ready, and tell the SDLC tool.
+        threading.Thread(target=drive_release, args=(agent, http, send), daemon=True).start()
     uvicorn.run(
         create_app(grader, jwt_verifier(s), s.evals_scope),
         host="0.0.0.0",  # noqa: S104  (inside the container)

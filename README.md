@@ -185,22 +185,29 @@ six stages (Valxel ADR 0017):
 
 ### Testing the deployed agent
 
-The eval image (`docker build --target evals .`) is the agent's image plus `evals/`. It runs as
-two components beside the agent in dev and staging; production runs only the grader.
+The agent's image carries `evals/`. The platform's agent type runs the grader from it as a second
+deployment beside the agent (`<agent>-evals`, port 8090) in every environment, with its own
+service account, secrets and network policy; in dev and staging the grader also runs the driver
+once each time it starts, against that release.
 
 ```
-eval driver --(seed)--> test tenant <--(real MCP servers)-- agent pod --(spans)--> collector
-     |                                                         ^                       |
-     +------(start tagged runs, approve as the test reviewer)--+                       v
-     +-------------------------(suite verdict)-------------------------------> eval grader
+eval driver --(seed)--> test tenant <--(real MCP servers)-- agent pod --(spans)--> eval grader
+     |                                                         ^                       ^
+     +------(start tagged runs, approve as the test reviewer)--+                       |
+     +-------------------------(ask for the suite's verdict)---------------------------+
 ```
 
 - **The driver** (`python -m evals.driver --suite <stage>-<sha>`) seeds the test tenant for each
   trial, starts the run with `{"eval": {"suite", "case", "trial"}}` (only a caller with
   `agent:evals` may tag a run), approves or rejects as the test reviewer, waits for the run to end,
-  then asks the grader for the suite's verdict. It never grades. Its exit code is the verdict.
-- **The grader** (`python -m evals.grader`, port 8090) hears from the collector when a run ends: the
-  spans carry the run id, its status and eval tag, tokens and time, never content. For what a check
+  then asks the grader for the suite's verdict. It never grades. The grader sends the verdict to
+  the SDLC tool (`verdict`, with the release's commit), which gates staging on it (`evals-staging`).
+  `python -m evals.driver --suite <name>` runs it by hand; its exit code is the verdict.
+- **The grader** (`python -m evals.grader`, port 8090) hears when a run ends from the agent's own
+  spans: its OpenTelemetry SDK sends them to the plane's collector and, through a second exporter
+  (`EVALS_OTLP_ENDPOINT`), to its grader. The plane's collector serves every product, so it can't
+  fan out to each agent's grader. The spans carry the run id, its status and eval tag, tokens and
+  time, never content. For what a check
   reads it fetches the run from `GET /eval/runs/{id}` (scope `agent:evals-read`: any run,
   read-only, nothing else). A tagged run is graded against its case; a run whose trace never reached
   the grader fails, so staging proves the production path too.
@@ -222,6 +229,7 @@ token, only run ids, rules, task types and tools:
 | `drift` | a quality or efficiency rate clearly under the plan | incident flow |
 | `case` | a failed judge grade, a guardrail trip | case inbox: a person accepts or drops it; an accepted case comes back as a pull request with its case and seed data. Never pages |
 | `summary` | daily | the monthly eval review, which proposes threshold changes |
+| `verdict` | after the driver's suite, dev and staging | the `evals-staging` gate before G6 |
 
 ### Setting it up
 
@@ -229,10 +237,12 @@ token, only run ids, rules, task types and tools:
 | --- | --- | --- |
 | A test tenant, its seeder, and two IdP clients: the driver (`agent:run agent:evals`) and the test reviewer (`agent:review`), both in the test tenant | dev, staging | the product's IdP and vault |
 | A grader client (`agent:evals-read`) | every environment | the product's IdP and vault |
-| `EVALS_TOKEN_URL`, `EVALS_{DRIVER,REVIEWER,GRADER}_CLIENT_ID` / `_SECRET` | the eval components | from the vault |
-| An eval caller key on the stage's LLM gateway, for the judge (`AGENT_GATEWAY_KEY`) | the grader | from the vault |
-| `EVALS_SIGNALS_URL`, `EVALS_SIGNALS_TOKEN` | the grader | the tool's signals route and the product's signals token |
-| An `otlphttp` exporter to `http://<agent>-evals:8090` in the collector's traces pipeline, and a network policy that lets only the collector and the driver reach the grader | every environment | the platform's collector config |
+| `EVALS_TOKEN_URL`, `EVALS_{DRIVER,REVIEWER,GRADER}_CLIENT_ID` / `_SECRET`, `EVALS_SEED_URL`, `EVALS_SIGNALS_URL`, `EVALS_SIGNALS_TOKEN` (the product's signals token), `AGENT_GATEWAY_URL` / `_KEY` (an eval caller key on the stage's gateway, for the judge), `EVALS_JUDGE` | every environment | one secret in the product's store at `<project>/<agent>-evals`, read only by the grader's deployment |
+| Egress for the grader to the IdP and the SDLC tool | every environment | `evalsEgressCIDRs` on the environment's binding |
+
+The platform's agent type sets the rest: `AGENT_URL`, `EVALS_ENVIRONMENT`, `EVALS_COMMIT` and
+`EVALS_DRIVE` on the grader, `EVALS_OTLP_ENDPOINT` on the agent, and the policies that let only the
+agent reach the grader and only the grader read the agent's `/eval/runs`.
 
 The keys and clients are the product's, in its own vault; the SDLC tool holds none of them.
 Test-tenant runs carry their eval tag in every span, so dashboards and outcome metrics can leave

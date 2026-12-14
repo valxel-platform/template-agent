@@ -116,8 +116,6 @@ jobs:
       # OpenChoreo builds and ships the image; this proves it builds, starts and has no known
       # high or critical vulnerabilities with a fix available, on every PR.
       - run: docker build --pull -t ci .
-      # The eval image (grader and driver, dev and staging only) builds from the same stages.
-      - run: docker build -t ci-evals --target evals .
       - name: Start the image
         run: |
           # As the platform's agent type runs it: read-only file system with only /tmp writable, no

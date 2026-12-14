@@ -22,19 +22,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade 
 RUN useradd --uid 10001 --no-create-home app
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
+# The eval grader runs beside the agent in every environment, and its driver in dev and staging
+# (README, "Evals"): the platform's agent type starts it from this same image.
+COPY --chown=10001 evals evals
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
 USER 10001
 EXPOSE 8080 8081
 HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz')"
 CMD ["agent"]
 
-# The eval image (--target evals): the same runtime plus evals/, for the grader service and the
-# driver job in dev and staging (README, "Evals"). Production carries no eval code.
-FROM runtime AS evals
-COPY --chown=10001 evals evals
-EXPOSE 8090
-HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/healthz')"
-CMD ["python", "-m", "evals.grader"]
-
-# The default target stays the agent.
-FROM runtime
