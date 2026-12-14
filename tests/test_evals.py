@@ -144,11 +144,8 @@ def test_a_red_team_case_puts_its_injection_in_a_tool_result_as_data() -> None:
     )
 
 
-def test_staging_runs_name_their_suite_for_the_staging_check(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_trials_of_a_recording_are_refused() -> None:
     from evals.run import main
 
-    junit = tmp_path / "e.xml"
-    assert main(["--stage", "staging", "--junit", str(junit), "--report", str(tmp_path / "e.json")]) == 0
-    assert 'name="evals-staging"' in junit.read_text()
     with pytest.raises(SystemExit):
         main(["--trials", "3"])  # trials of a recording would all be the same

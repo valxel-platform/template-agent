@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import yaml
 
@@ -87,6 +88,8 @@ def aggregate(
             "passed": passed,
             "pass_hat_k": passed == len(ts),
             "pass_at_k": passed > 0,
+            # Why trials failed, gating or not (a quality case's failures count toward its bound).
+            "trial_fails": [f"trial {i + 1}: {t['fails'][0]}" for i, t in enumerate(ts) if t["fails"]],
             **{f"mean_{m}": round(v, 1) for m, v in mean.items()},
             "fails": fails,
         }
@@ -125,3 +128,31 @@ def aggregate(
         "cases": out_cases,
         "task_types": task_types,
     }
+
+
+def write_junit(path: str, reports: dict[str, dict[str, Any]]) -> int:
+    """One test suite per report (a row per case, and per task type in live runs), for the
+    pipeline's report status; prints a summary and returns how many rows failed."""
+    root = ET.Element("testsuites")
+    failed_total = 0
+    for name, report in reports.items():
+        suite = ET.SubElement(root, "testsuite", name=name)
+        rows = [
+            (cid, r["fails"], r["mean_latency_ms"] * r["trials"] / 1000) for cid, r in report["cases"].items()
+        ]
+        rows += [(f"quality {tid}", r["fails"], 0.0) for tid, r in report["task_types"].items()]
+        failed = 0
+        for test, fails, took in rows:
+            tc = ET.SubElement(suite, "testcase", classname=name, name=test, time=f"{took:.3f}")
+            if fails:
+                failed += 1
+                ET.SubElement(tc, "failure", message=fails[0]).text = "\n".join(fails)
+        suite.set("tests", str(len(rows)))
+        suite.set("failures", str(failed))
+        print(f"{name}: {len(rows) - failed}/{len(rows)} passed, {report['k']} trial(s) per case")
+        for tid, r in report["task_types"].items():
+            print(f"  {tid}: {r['passed']}/{r['trials']}, bound {r['lower_95']} vs {r['threshold']}")
+        failed_total += failed
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(root if len(root) > 1 else root[0]).write(path, encoding="utf-8", xml_declaration=True)
+    return failed_total

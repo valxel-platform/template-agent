@@ -13,7 +13,7 @@ COPY src src
 COPY README.md ./
 RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS runtime
 # libpam's CVE-2025-6020 fix (Debian 1.5.2-6+deb12u3) isn't in the upstream image yet: take it here
 # until Dependabot's next base-image bump includes it, then drop this line.
 RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade \
@@ -27,3 +27,14 @@ USER 10001
 EXPOSE 8080 8081
 HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz')"
 CMD ["agent"]
+
+# The eval image (--target evals): the same runtime plus evals/, for the grader service and the
+# driver job in dev and staging (README, "Evals"). Production carries no eval code.
+FROM runtime AS evals
+COPY --chown=10001 evals evals
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/healthz')"
+CMD ["python", "-m", "evals.grader"]
+
+# The default target stays the agent.
+FROM runtime

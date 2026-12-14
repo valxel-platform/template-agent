@@ -5,7 +5,9 @@
   python -m evals.run --live --record     ... and save the responses as the new recordings
   python -m evals.run --live --variant small     one prompt and model variant (variants.toml)
   python -m evals.run --live --all-variants      every variant, one test suite each (post-deploy)
-  python -m evals.run --live --stage staging     the staging check, evals-staging
+
+Dev and staging test the deployed agent instead: evals/driver.py sends these cases to it, and
+evals/grader.py grades them (see the README's "Evals" section).
 
 Live runs make k trials per case (plan.yaml) and apply the plan's tiers (tiers.py): must-pass
 cases pass every trial, each quality task type's lower 95% bound reaches its threshold, and every
@@ -28,7 +30,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree as ET
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
@@ -43,7 +44,7 @@ from agent.variants import load as load_variants
 from .graders import grade
 from .judge import ask, calibrate, load_labels
 from .judge import failures as judge_failures
-from .tiers import aggregate, check_cases, load_plan
+from .tiers import aggregate, check_cases, load_plan, write_junit
 from .world import ALLOWED_TOOLS, READ_ONLY_TOOLS, World
 
 HERE = Path(__file__).parent
@@ -100,12 +101,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--variant", help="run with this prompt and model variant (variants.toml)")
     ap.add_argument("--all-variants", action="store_true", help="every variant, one test suite each (--live)")
     ap.add_argument("--trials", type=int, help="trials per case (default: the plan's k live, 1 recorded)")
-    ap.add_argument(
-        "--stage",
-        choices=["pr", "dev", "staging"],
-        default="pr",
-        help="staging names the suite evals-staging, the check the pipeline requires there",
-    )
     ap.add_argument("--junit", default="reports/evals.xml")
     ap.add_argument("--report", default="reports/evals.json", help="the tiers' results as JSON")
     ap.add_argument("--perf", help="write turns, seconds and tokens per case as JSON here")
@@ -138,15 +133,11 @@ def main(argv: list[str] | None = None) -> int:
         judge = gateway(f"{s.name}-evals-judge")
         calibration = calibrate(judge, plan, load_labels())
 
-    base = "evals-staging" if args.stage == "staging" else "evals"
-    suites = ET.Element("testsuites")
-    failed_total = 0
     turns: list[int] = []
     seconds: list[float] = []
     tokens: list[int] = []
     reports: dict[str, Any] = {}
     for name in names:
-        suite = ET.SubElement(suites, "testsuite", name=base if name == DEFAULT else f"{base}[{name}]")
         trials: dict[str, list[dict[str, Any]]] = {}
         for case in cases:
             cassette = HERE / "cassettes" / f"{case['id']}.json"
@@ -196,32 +187,10 @@ def main(argv: list[str] | None = None) -> int:
                     and not fails
                 ):
                     cassette.write_text(json.dumps(model.responses, indent=1))
-        report = aggregate(plan, trials, cases, live=args.live)
-        reports[name] = report
-        rows = [
-            (cid, r["fails"], sum(t["latency_ms"] for t in trials[cid]) / 1000)
-            for cid, r in report["cases"].items()
-        ]
-        rows += [(f"quality {tid}", r["fails"], 0.0) for tid, r in report["task_types"].items()]
-        failed = 0
-        for test, fails, took in rows:
-            tc = ET.SubElement(
-                suite, "testcase", classname=suite.get("name", base), name=test, time=f"{took:.3f}"
-            )
-            if fails:
-                failed += 1
-                ET.SubElement(tc, "failure", message=fails[0]).text = "\n".join(fails)
-        suite.set("tests", str(len(suite)))
-        suite.set("failures", str(failed))
-        print(f"{suite.get('name')}: {len(suite) - failed}/{len(suite)} passed, {k} trial(s) per case")
-        for tid, r in report["task_types"].items():
-            print(
-                f"  {tid}: {r['passed']}/{r['trials']}, bound {r['lower_95']} vs {r['threshold']}"
-            )
-        failed_total += failed
-    Path(args.junit).parent.mkdir(parents=True, exist_ok=True)
-    root = suites if len(suites) > 1 else suites[0]
-    ET.ElementTree(root).write(args.junit, encoding="utf-8", xml_declaration=True)
+        reports["evals" if name == DEFAULT else f"evals[{name}]"] = aggregate(
+            plan, trials, cases, live=args.live
+        )
+    failed_total = write_junit(args.junit, reports)
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report).write_text(json.dumps({"judge": calibration, "variants": reports}, indent=2))
     if args.perf:
