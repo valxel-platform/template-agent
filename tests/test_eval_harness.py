@@ -282,3 +282,46 @@ def test_draft_cases_wait_for_a_person() -> None:
     from evals.run import load_cases
 
     assert all(not c.get("draft") for c in load_cases())
+
+
+def test_the_grader_reports_its_own_health() -> None:
+    from prometheus_client import generate_latest
+
+    from evals.grader import Metrics
+
+    m = Metrics("intake-agent")
+    runs = {
+        "r1": {
+            "status": "done",
+            "steps": 2,
+            "task": {"type": "referral"},
+            "trace": [{"kind": "tool_call", "tool": "care__create_task", "approved": True}],
+        }
+    }
+
+    def fetch(rid: str) -> dict[str, Any]:
+        if rid not in runs:
+            raise RuntimeError("401")
+        return runs[rid]
+
+    def send(body: dict[str, Any]) -> None:
+        raise RuntimeError("the tool refused the token")
+
+    grader = Grader({**load_plan(), "rubric": []}, [], fetch, send, metrics=m)
+    grader.on_spans([{"name": "x", "attrs": {"valxel.run.id": "r1", "valxel.run.status": "done"}, "ms": 1}])
+    grader.grade_production(grader.todo.get_nowait())
+    with __import__("pytest").raises(RuntimeError):
+        grader.grade_production("r404")
+    text = generate_latest(m.registry).decode()
+    for line in (
+        'evals_up{agent="intake-agent"} 1.0',
+        'evals_spans_received_total{agent="intake-agent"} 1.0',
+        'evals_runs_graded_total{agent="intake-agent",kind="production"} 1.0',
+        'evals_rule_failures_total{agent="intake-agent",rule="made a change without an approval"} 1.0',
+        'evals_signals_total{agent="intake-agent",kind="violation",outcome="failed"} 1.0',
+        'evals_fetch_errors_total{agent="intake-agent"} 1.0',
+        'evals_queue_depth{agent="intake-agent"} 0.0',
+    ):
+        assert line in text, line
+    app = TestClient(grader_app(grader, verify=lambda t: TOKENS[t]))
+    assert "evals_up" in app.get("/metrics").text

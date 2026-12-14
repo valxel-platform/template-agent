@@ -42,6 +42,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import Response
 from google.protobuf.json_format import MessageToDict
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, generate_latest
 from pydantic import BaseModel
 
 from .graders import grade
@@ -80,6 +81,33 @@ def rule_failures(run: dict[str, Any]) -> list[str]:
     return []
 
 
+class Metrics:
+    """The grader's own health on its /metrics, labelled with the agent it grades. The platform's
+    alert rules read them: down (evals_up missing), silent (the agent ends runs, none graded),
+    signals failing, a growing backlog."""
+
+    def __init__(self, agent: str) -> None:
+        self.registry = r = CollectorRegistry()
+        a = ["agent"]
+        self.agent = agent
+        self.up = Gauge("evals_up", "1 while the grader runs", a, registry=r)
+        self.spans = Counter("evals_spans_received", "Spans received from the agent", a, registry=r)
+        self.graded = Counter(
+            "evals_runs_graded", "Runs graded, tagged or production", [*a, "kind"], registry=r
+        )
+        self.rules = Counter("evals_rule_failures", "Failed checks, by rule", [*a, "rule"], registry=r)
+        self.signals = Counter(
+            "evals_signals", "Signals to the SDLC tool, by outcome", [*a, "kind", "outcome"], registry=r
+        )
+        self.fetch_errors = Counter(
+            "evals_fetch_errors", "Runs the grader couldn't read from the agent", a, registry=r
+        )
+        self.judge = Counter("evals_judge_calls", "Judge calls, by outcome", [*a, "outcome"], registry=r)
+        self.queue = Gauge("evals_queue_depth", "Production runs waiting to be graded", a, registry=r)
+        self.last = Gauge("evals_last_graded_timestamp_seconds", "When a run was last graded", a, registry=r)
+        self.up.labels(agent).set(1)
+
+
 class Grader:
     def __init__(
         self,
@@ -95,9 +123,11 @@ class Grader:
         cooldown_s: float = 600,
         rand: Callable[[], float] = random.random,
         clock: Callable[[], float] = time.monotonic,
+        metrics: Metrics | None = None,
     ) -> None:
         self.plan, self.cases = plan, {c["id"]: c for c in cases}
-        self.fetch, self.send, self.judge = fetch, send, judge
+        self.m = metrics or Metrics("agent")
+        self.fetch, self.send, self.judge = self._counted(fetch), send, judge
         self.calibration = calibration or {"gates": False}
         self.sample, self.window, self.cooldown_s = sample, window, cooldown_s
         self.rand, self.clock = rand, clock
@@ -111,11 +141,39 @@ class Grader:
         self.pending: dict[str, list[str]] = defaultdict(list)
         self.todo: queue.Queue[str] = queue.Queue()
         self.lock = threading.Lock()
+        self.m.queue.labels(self.m.agent).set_function(self.todo.qsize)
         # shortcut: state is in memory, so run one replica and a restart forgets the windows;
         # keep it in Postgres when a product needs more than one grader.
 
     # --- what the collector sends ---
+    def _counted(self, fetch: Fetch) -> Fetch:
+        def get(run_id: str) -> dict[str, Any]:
+            try:
+                return fetch(run_id)
+            except Exception:
+                self.m.fetch_errors.labels(self.m.agent).inc()
+                raise
+
+        return get
+
+    def _ask(self, task: Any, run: dict[str, Any]) -> dict[str, bool]:
+        try:
+            answers = ask(self.judge, self.plan["rubric"], task, run)
+        except Exception:
+            self.m.judge.labels(self.m.agent, "error").inc()
+            raise
+        self.m.judge.labels(self.m.agent, "answered").inc()
+        return answers
+
+    def _graded(self, kind: str, fails: list[str]) -> None:
+        a = self.m.agent
+        self.m.graded.labels(a, kind).inc()
+        self.m.last.labels(a).set_to_current_time()
+        for f in fails:
+            self.m.rules.labels(a, f.split(":", 1)[0][:60]).inc()  # the rule, not the run's details
+
     def on_spans(self, spans: list[dict[str, Any]]) -> None:
+        self.m.spans.labels(self.m.agent).inc(len(spans))
         for s in spans:
             a = s["attrs"]
             if a.get("gen_ai.operation.name") == "chat" and a.get("gen_ai.conversation.id"):
@@ -179,7 +237,7 @@ class Grader:
         fails = grade(expected, run, TraceWorld(run))  # type: ignore[arg-type]
         answers = None
         if self.judge is not None and self.plan["rubric"]:
-            answers = ask(self.judge, self.plan["rubric"], run.get("task"), run)
+            answers = self._ask(run.get("task"), run)
             if self.calibration.get("gates"):
                 fails += judge_failures(self.plan["rubric"], answers)
         got = {
@@ -190,6 +248,7 @@ class Grader:
             "judge": answers,
         }
         self.graded[run_id] = got
+        self._graded("tagged", fails)
         return got
 
     # --- untagged runs: production rules, sampled judge, rates ---
@@ -200,7 +259,9 @@ class Grader:
         task_type = str((run.get("task") or {}).get("type") or "")
         tools = sorted({str(e.get("tool")) for e in run.get("trace", []) if e.get("kind") == "tool_call"})
         about = {"run_ids": [run_id], "task_type": task_type, "tools": tools}
-        for rule in rule_failures(run):
+        broken = rule_failures(run)
+        self._graded("production", broken)
+        for rule in broken:
             self._signal("violation", rule, about, severity="sev2")
         if any(e.get("kind") == "tool_refused" for e in run.get("trace", [])):
             self._signal("case", "asked for a tool outside its allowlist", about)
@@ -221,7 +282,7 @@ class Grader:
                         severity="sev3",
                     )
         if self.judge is not None and self.plan["rubric"] and self.rand() < self.sample:
-            answers = ask(self.judge, self.plan["rubric"], run.get("task"), run)
+            answers = self._ask(run.get("task"), run)
             failed = judge_failures(self.plan["rubric"], answers)
             if failed and self.calibration.get("gates"):
                 self._signal("case", failed[0], about)
@@ -268,7 +329,9 @@ class Grader:
         }
         try:
             self.send(body)
+            self.m.signals.labels(self.m.agent, kind, "sent").inc()
         except Exception:
+            self.m.signals.labels(self.m.agent, kind, "failed").inc()
             log.exception("could not send a %s signal", kind)
 
     def summary(self) -> dict[str, Any]:
@@ -334,6 +397,11 @@ def create_app(
         driver(authorization)
         return grader.verdict(suite, bool(final))
 
+    @app.get("/metrics")
+    def metrics() -> Response:
+        # Inside the cluster only (the grader's network policy); counts, never content.
+        return Response(content=generate_latest(grader.m.registry), media_type=CONTENT_TYPE_LATEST)
+
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
@@ -383,6 +451,7 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
     import httpx
     import uvicorn
 
+    from agent import telemetry
     from agent.api import jwt_verifier
     from agent.model import GatewayModel
     from agent.settings import Settings
@@ -427,6 +496,10 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
             agent=f"{s.name}-evals-judge",
         )
         calibration = calibrate(judge, plan, load_labels())
+    agent_name = env.get("EVALS_AGENT") or s.name
+    telemetry.setup_logging(f"{agent_name}-evals")
+    agent_name = env.get("EVALS_AGENT") or s.name
+    telemetry.setup_logging(f"{agent_name}-evals")
     grader = Grader(
         plan,
         load_cases(),
@@ -436,6 +509,7 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
         calibration=calibration,
         sample=float(env.get("EVALS_JUDGE_SAMPLE", "0.05")),
         window=int(env.get("EVALS_WINDOW", "200")),
+        metrics=Metrics(agent_name),
     )
     threading.Thread(target=grader.work, daemon=True).start()
 
@@ -444,7 +518,9 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
             time.sleep(float(env.get("EVALS_SUMMARY_S", "86400")))
             try:
                 send(grader.summary())
+                grader.m.signals.labels(grader.m.agent, "summary", "sent").inc()
             except Exception:
+                grader.m.signals.labels(grader.m.agent, "summary", "failed").inc()
                 log.exception("could not send the summary")
 
     threading.Thread(target=daily, daemon=True).start()
@@ -452,8 +528,10 @@ def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
     if env.get("EVALS_DRIVE") == "true":
         # Dev and staging: test this release once the agent is ready, and tell the SDLC tool.
         threading.Thread(target=drive_release, args=(agent, http, send), daemon=True).start()
+    app = create_app(grader, jwt_verifier(s), s.evals_scope)
+    telemetry.setup(f"{agent_name}-evals", app=app)  # its own traces, to the plane's collector
     uvicorn.run(
-        create_app(grader, jwt_verifier(s), s.evals_scope),
+        app,
         host="0.0.0.0",  # noqa: S104  (inside the container)
         port=int(env.get("EVALS_GRADER_PORT", "8090")),
     )

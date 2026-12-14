@@ -231,6 +231,25 @@ token, only run ids, rules, task types and tools:
 | `summary` | daily | the monthly eval review, which proposes threshold changes |
 | `verdict` | after the driver's suite, dev and staging | the `evals-staging` gate before G6 |
 
+### Watching the grader
+
+A grader that stops is silent, so it's watched like any service. Its own `/metrics` (port 8090)
+has `evals_up`, spans received, runs graded (tagged or production), failed checks by rule, signals
+sent and failed, runs it couldn't read, judge calls, its queue and when it last graded, all labelled
+with the agent. The platform scrapes it and adds these rules for every agent:
+
+| Alert | When |
+| --- | --- |
+| `evals-down` | no grader reporting for 10 minutes |
+| `evals-silent` | the agent finished runs in the last 30 minutes and the grader graded none (its spans aren't arriving) |
+| `evals-signals-failing` | sends to the SDLC tool keep failing for 15 minutes |
+| `evals-backlog` | more than 100 runs waiting for 15 minutes |
+| `evals-cant-read-runs` | more than 5 runs it couldn't read in 15 minutes (its client or scope) |
+
+In production they reach on-call; in dev and staging, the environment's health record. The SDLC tool
+also raises a signal when a grader it has heard from sends nothing for 36 hours. The grader's own
+traces and JSON logs go to the plane's collector like the agent's.
+
 ### Setting it up
 
 | Setting | Where | What |
