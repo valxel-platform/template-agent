@@ -465,8 +465,8 @@ def drive_release(agent: str, http: Any, send: Send, wait_s: float = 600) -> dic
 def main() -> None:  # pragma: no cover  (wiring; the parts are tested)
     import httpx
     import uvicorn
+    from valxel import telemetry
 
-    from agent import telemetry
     from agent.api import jwt_verifier
     from agent.model import GatewayModel
     from agent.settings import Settings

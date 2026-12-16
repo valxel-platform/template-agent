@@ -8,8 +8,8 @@ from typing import Any
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from valxel import telemetry
 
-from agent import telemetry
 from agent.api import create_app
 from agent.model import ScriptedModel
 from agent.settings import Settings
