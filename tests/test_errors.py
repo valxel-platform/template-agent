@@ -5,8 +5,9 @@ from typing import Any
 
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from valxel import telemetry
 
-from agent import errors, telemetry
+from agent import errors
 
 
 def _run(app: Any) -> list[dict[str, Any]]:

@@ -1,15 +1,20 @@
+# Managed by the Valxel SDLC (config/repos.yaml roles.<role>.managed_files): every copy is kept exact.
+# Change it in valxel-platform/agentic-sdlc, not here.
 """Feature flags through OpenFeature.
 
 The Valxel SDLC tool gives each feature a flag (a key like `emr.emr-feat-3.referral-triage`) in
 the product's Flipt when its design is approved: on in dev and staging, off in production until
 the feature is released. Put the feature's new behavior behind it:
 
-    from agent import flags
+    from . import flags
 
-    if flags.enabled("emr.emr-feat-3.referral-triage", user=claims.get("sub", "")):
+    if flags.enabled("emr.emr-feat-3.referral-triage", user=caller):
         ...  # the new behavior
     else:
         ...  # today's behavior
+
+Pass `user` as whatever a gradual release should split on (a person, a clinic, an account): each
+keeps the same answer. A job or worker wraps each item in `valxel.cohorts.item()`.
 
 Flags are read from the product's Flipt over OFREP (the OpenFeature Remote Evaluation
 Protocol). With no flag server configured every flag reads as its default, so a new feature stays
@@ -17,7 +22,7 @@ off. Tests can swap in an in-memory provider with `use_provider`.
 
 Each answer is reused for `flags_cache_s` (30 s) per flag, caller and attributes, and a call to
 Flipt waits at most `flags_timeout_s` (250 ms): flags never add a network round trip to most
-steps, and a slow Flipt costs a step at most a quarter of a second (it then reads the default).
+units of work, and a slow Flipt costs one at most a quarter of a second (it then reads the default).
 """
 
 from __future__ import annotations
@@ -31,11 +36,11 @@ from typing import Any
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.provider import FeatureProvider
+from valxel import cohorts
 
-from . import cohorts
 from .settings import Settings
 
-log = logging.getLogger("agent.flags")
+log = logging.getLogger(__name__)
 
 _CACHE_MAX = 10_000
 
@@ -77,7 +82,8 @@ _answers = _Answers()
 def configure(settings: Settings) -> None:
     """Point OpenFeature at the product's Flipt, or leave flags at their defaults."""
     if not settings.flags_url:
-        log.info("AGENT_FLAGS_URL is not set: every feature flag reads as its default (off)")
+        prefix = str(Settings.model_config.get("env_prefix") or "")
+        log.info("%sFLAGS_URL is not set: every feature flag reads as its default (off)", prefix)
         return
     from openfeature.contrib.provider.ofrep import OFREPProvider
 
@@ -90,7 +96,9 @@ def configure(settings: Settings) -> None:
         headers["Authorization"] = f"Bearer {settings.flags_token}"
     use_provider(
         OFREPProvider(
-            settings.flags_url, headers_factory=lambda: dict(headers), timeout=settings.flags_timeout_s
+            settings.flags_url,
+            headers_factory=lambda: dict(headers),
+            timeout=settings.flags_timeout_s,
         ),
         cache_s=settings.flags_cache_s,
     )

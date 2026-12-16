@@ -9,8 +9,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from openfeature.provider.in_memory_provider import InMemoryFlag, InMemoryProvider
 from openfeature.provider.no_op_provider import NoOpProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from valxel import telemetry
 
-from agent import flags, telemetry, variants
+from agent import flags, variants
 from agent.graph import build_graph
 from agent.model import ScriptedModel
 from agent.tools import McpToolHost

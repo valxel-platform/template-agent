@@ -1,18 +1,18 @@
 # Where this template implements each capability its role needs (agentic-sdlc config/template-contract.yaml).
 # valxel repos check reads this file; keep a path here when you move the code.
-audit: src/agent/audit.py
+audit: valxel-platform/valxel-py:src/valxel/audit.py
 conformance: .github/workflows/ci.yml
 dependency-review: .github/workflows/ci.yml
 dependency-updates: .github/dependabot.yml
 error-reports: src/agent/errors.py
-flag-cohorts: src/agent/cohorts.py
+flag-cohorts: valxel-platform/valxel-py:src/valxel/cohorts.py
 flags: src/agent/flags.py
 image-scan: .github/workflows/ci.yml
 per-server-tokens: src/agent/delegation.py
-json-logs: src/agent/telemetry.py
+json-logs: valxel-platform/valxel-py:src/valxel/telemetry.py
 post-deploy: .github/workflows/post-deploy.yml
-product-events: src/agent/events.py
+product-events: valxel-platform/valxel-py:src/valxel/events.py
 security-policy: SECURITY.md
 security-scans: .github/workflows/security.yml
 supply-chain-pins: .github/workflows/supply-chain-pins.yml
-tracing: src/agent/telemetry.py
+tracing: valxel-platform/valxel-py:src/valxel/telemetry.py

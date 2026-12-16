@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Valxel workflow agent template: a durable LangGraph agent with human approval, MCP tools and models through the product's LLM gateway."
 requires-python = ">=3.12"
 dependencies = [
+  "valxel[kafka,metrics,fastapi] @ git+https://github.com/valxel-platform/valxel-py@v0.1.0",
   "langgraph>=1.2.22,<2",
   "langgraph-checkpoint-postgres>=3.2,<4",
   "psycopg[binary,pool]>=3.3.8",
@@ -43,6 +44,9 @@ dev = [
 [build-system]
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true  # the platform library, pinned by tag (one version per product)
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent"]

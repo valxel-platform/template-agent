@@ -10,12 +10,12 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
+from valxel.telemetry import JsonFormatter
 
 from agent import usage
 from agent.api import create_app
 from agent.model import ScriptedModel
 from agent.settings import Settings
-from agent.telemetry import JsonFormatter
 from agent.tools import McpToolHost
 
 from .conftest import CREATE, FIND, reply, text

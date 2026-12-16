@@ -138,9 +138,8 @@ def test_people_and_changes_are_audited_and_the_run_is_traced(
 ) -> None:
     caplog.set_level("INFO", logger="agent")
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
-    from agent import telemetry
-    from agent.audit import Auditor, MemorySink
+    from valxel import telemetry
+    from valxel.audit import Auditor, MemorySink
 
     spans = InMemorySpanExporter()
     telemetry.setup("intake-agent", exporter=spans)
@@ -195,7 +194,7 @@ def test_people_and_changes_are_audited_and_the_run_is_traced(
 
 
 def test_a_decision_that_cant_be_audited_is_not_applied(world: World, tools: McpToolHost) -> None:
-    from agent.audit import Auditor, MemorySink
+    from valxel.audit import Auditor, MemorySink
 
     sink = MemorySink()
     model = ScriptedModel([reply(FIND), reply(text("Proposing."), CREATE), reply(text("Created."))])

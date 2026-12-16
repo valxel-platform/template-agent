@@ -32,22 +32,10 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, generate_latest
 from pydantic import BaseModel, Field
+from valxel import cohorts, events, telemetry
+from valxel.audit import Actor, Auditor, AuditUnavailable, make_sink
 
-from . import (
-    chat,
-    cohorts,
-    delegation,
-    errors,
-    events,
-    flags,
-    http_metrics,
-    locks,
-    management,
-    memory,
-    telemetry,
-    usage,
-)
-from .audit import Actor, Auditor, AuditUnavailable, make_sink
+from . import chat, delegation, errors, flags, http_metrics, locks, management, memory, usage
 from .chat import CONVERSATION
 from .graph import APPROVAL_DECISIONS, TAKEOVER_DECISIONS, build_graph
 from .locks import Lease, LeaseLost, Locks, MemoryLocks, PostgresLocks

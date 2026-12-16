@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     client_secret: str = ""
     client_key_file: str = ""
     client_key_id: str = ""
-    # Audit trail (audit.py): "kafka" in deployed environments, "log" locally.
+    # Audit trail (valxel.audit): "kafka" in deployed environments, "log" locally.
     product: str = ""  # e.g. emr
     environment: str = ""  # e.g. production
     data_class: str = "general"  # general | phi | payments

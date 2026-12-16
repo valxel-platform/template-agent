@@ -20,7 +20,7 @@ confirms it still holds the thread's lock (locks.py).
 Runs are durable: with a Postgres checkpointer a run survives restarts and can wait days for a
 review. Every model turn, tool call and decision is in the run's trace (for evals and the API).
 
-The audit trail (audit.py) records what people decide and what the agent changes: the run's
+The audit trail (valxel.audit) records what people decide and what the agent changes: the run's
 start (who asked), each review (who approved or rejected which changes), each approved change
 the agent makes (on whose behalf), and stops and resumes. Reads are audited by the MCP servers
 that serve them. Model turns and tool calls are OpenTelemetry spans (GenAI conventions), with
@@ -38,10 +38,10 @@ from typing import Annotated, Any, Literal, TypedDict
 from langgraph.graph import START, StateGraph
 from langgraph.types import Command, interrupt
 from opentelemetry import trace as otel
+from valxel.audit import Actor, Auditor, MemorySink
 
 from . import locks, untrusted
 from . import memory as long_term
-from .audit import Actor, Auditor, MemorySink
 from .model import Model
 from .tools import Tool, ToolError, ToolHost
 from .variants import DEFAULT as DEFAULT_VARIANT
