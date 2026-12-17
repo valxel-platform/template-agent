@@ -20,6 +20,7 @@ Run all of them before you call a change done.
 | --- | --- |
 | What the agent is told | `src/agent/prompts/` |
 | Which MCP tools it may call, and which run without review | `AGENT_ALLOWED_TOOLS`, `AGENT_READ_ONLY_TOOLS` (settings.py); tool handling in `tools.py` |
+| The domain standard changes are checked against | `agent.yaml` `domain`, from the design's `## Domain model` line; the check in `graph.py` (`check_facts`) |
 | The steps (think, review, act) | `graph.py` |
 | HTTP endpoints | `api.py` (runs, reviews), `chat.py` (conversations) |
 | Configuration | `settings.py` (prefix `AGENT_`; nothing secret has a default) |
@@ -37,6 +38,11 @@ Run all of them before you call a change done.
   `untrusted.py`.
 - Every model call goes through the product's LLM gateway (`model.py`); never a provider's key.
 - No PHI, tokens or message content in logs, spans, events or error reports.
+- Every answer keeps the tool results it came from (`sources` in the run's state, names and ids
+  only); don't build a path to an answer that skips it.
+- Never write an ontology, taxonomy or domain model for the agent. `domain` stays `none` unless the
+  design names a standard the product already maintains and the service that checks it; then the
+  check tool goes in `tools.read_only` and every proposed change passes through it.
 
 ## Don't edit
 

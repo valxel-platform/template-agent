@@ -326,6 +326,7 @@ class Runner:
             "steps": v.get("steps", 0),
             "problem": (problem or {}).get("data", {}).get("text", ""),
             "trace": v.get("trace", []),
+            "sources": v.get("sources", []),
         }
 
 
@@ -438,6 +439,7 @@ def create_app(
         "auditor": auditor,
         "agent": settings.name,
         "emit": db.progress.emit,
+        "fact_check": settings.fact_check_tool,
     }
     remembered = make_memory(settings, db)
     graph = build_graph(**common)
