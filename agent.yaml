@@ -9,3 +9,14 @@ name: intake-agent
 tools:
   read_only: [care__find_patient, care__list_open_tasks]
   approval: [care__create_task, care__complete_task]
+
+# The domain standard this agent's changes are checked against: the design's '## Domain model' line,
+# approved at G4 with the tools. `none` unless the product already maintains a standard and a
+# service that answers for it; never a model written for this agent. When set, the platform sets
+# AGENT_FACT_CHECK_TOOL to `check`, a read-only tool of that service that answers
+# {"verdict": "true" | "false" | "unknown", "reason": ...} for {"tool": ..., "input": ...}.
+#
+#   domain:
+#     standard: fhir-r4               # what the facts are checked against
+#     check: terminology__check_change
+domain: none

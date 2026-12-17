@@ -29,6 +29,7 @@ token counts and tool names but never prompt or result text.
 
 from __future__ import annotations
 
+import json
 import operator
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -68,6 +69,7 @@ class RunState(TypedDict, total=False):
     message: str  # a conversation: the person's latest message
     turn: int  # a conversation: how many messages the person has sent
     variant: str  # the prompt and model variant, picked when the run starts (variants.py)
+    sources: list[dict[str, Any]]  # the tool results the latest answer came from (sources())
 
 
 def _blocks(content: Any) -> list[dict[str, Any]]:
@@ -103,6 +105,37 @@ def _tool_result(tool_use_id: str, content: str, error: bool = False, source: st
     if error:
         out["is_error"] = True
     return out
+
+
+def sources(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Which tool results the latest answer came from: every tool call since the person's last
+    message, whether it worked. Names and ids only, never what a tool returned."""
+    calls: list[dict[str, Any]] = []
+    for m in messages:
+        blocks = _blocks(m["content"])
+        kinds = {b.get("type") for b in blocks}
+        if m["role"] == "user" and "text" in kinds and "tool_result" not in kinds:
+            calls = []  # a new message from the person: a new answer
+        for b in blocks:
+            if b.get("type") == "tool_use":
+                calls.append({"tool": b["name"], "tool_call_id": b["id"], "ok": None})
+            elif b.get("type") == "tool_result":
+                for c in calls:
+                    if c["tool_call_id"] == b.get("tool_use_id"):
+                        c["ok"] = not b.get("is_error", False)
+    return [c for c in calls if c["ok"] is not None]
+
+
+def verdict(raw: str) -> dict[str, str]:
+    """The domain fact check's answer (agent.yaml `domain.check`): true, false or unknown, and why.
+    Anything else is unknown: a check that can't answer never passes or blocks a change by itself."""
+    try:
+        v = json.loads(raw)
+    except ValueError:
+        v = {}
+    if not isinstance(v, dict) or v.get("verdict") not in ("true", "false", "unknown"):
+        return {"verdict": "unknown", "reason": "The fact check gave no verdict."}
+    return {"verdict": v["verdict"], "reason": str(v.get("reason") or "")[:500]}
 
 
 def system_prompt(product: str, name: str = "system") -> str:
@@ -159,10 +192,12 @@ def build_graph(
     variants: dict[str, Variant] | None = None,
     variant: str | None = None,
     memory: long_term.Memory | None = None,
+    fact_check: str = "",
 ) -> Any:
     """`variants`: the reviewed prompt and model variants (variants.toml); `variant` forces one for
     every run (the evals), else Flipt picks per run. `memory` (memory.py) gives a conversation's
-    person the remember and recall tools."""
+    person the remember and recall tools. `fact_check`: the domain service's tool that checks a
+    proposed change against the product's domain standard before a person sees it (agent.yaml)."""
     audit = auditor or Auditor(MemorySink(), service=agent)
     me = Actor(id=agent, type="agent")
     known_variants = variants if variants is not None else load_variants()
@@ -262,6 +297,40 @@ def build_graph(
             return out, _event("tool_call", tool=c["name"], ok=True)
         except ValueError as exc:
             return _tool_result(c["id"], str(exc), error=True), _event("tool_call", tool=c["name"], ok=False)
+
+    def check_facts(
+        run_id: str, writes: list[dict[str, Any]], known: dict[str, Tool]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """Each proposed change through the domain fact check: false goes back to the model as an
+        error and is never proposed; true and unknown go to the reviewer with the verdict."""
+        kept: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        trace: list[dict[str, Any]] = []
+        for w in writes:
+            if fact_check not in known:
+                v = {
+                    "verdict": "unknown",
+                    "reason": f"The fact check {fact_check} isn't available to this agent.",
+                }
+            else:
+                try:
+                    v = verdict(
+                        call_tool(
+                            known[fact_check],
+                            {"tool": w["name"], "input": w.get("input") or {}},
+                            f"{run_id}:{w['id']}:check",
+                        )
+                    )
+                except ToolError as exc:
+                    v = {"verdict": "unknown", "reason": f"The fact check failed: {exc}"[:500]}
+            trace.append(_event("fact_check", tool=w["name"], **v))
+            if v["verdict"] == "false":
+                refused.append(
+                    _tool_result(w["id"], f"Not proposed: the fact check says {v['reason']}", error=True)
+                )
+            else:
+                kept.append({**w, "_fact": v})
+        return kept, refused, trace
 
     def run_reads(
         run_id: str, calls: list[dict[str, Any]], known: dict[str, Tool]
@@ -371,7 +440,13 @@ def build_graph(
             say(state["run_id"], "reply", text=text)
             return Command(
                 goto="__end__",
-                update={**base, "status": "done", "result": text, "trace": [*trace, _event("done")]},
+                update={
+                    **base,
+                    "status": "done",
+                    "result": text,
+                    "sources": sources(state["messages"]),
+                    "trace": [*trace, _event("done")],
+                },
             )
         results, read_trace = run_reads(state["run_id"], reads, known)
         for c in mem:
@@ -383,6 +458,10 @@ def build_graph(
             for c in unknown
         ]
         trace += read_trace + [_event("tool_refused", tool=c["name"]) for c in unknown]
+        if writes and fact_check:
+            writes, refused, fact_trace = check_facts(state["run_id"], writes, known)
+            results += refused
+            trace += fact_trace
         if writes:
             say(
                 state["run_id"],
@@ -393,6 +472,7 @@ def build_graph(
                         "tool": w["name"],
                         "input": w.get("input"),
                         "title": step_title(known[w["name"]]),
+                        **({"fact_check": w["_fact"]} if "_fact" in w else {}),
                     }
                     for w in writes
                 ],
@@ -424,6 +504,7 @@ def build_graph(
                         "tool": w["name"],
                         "input": w.get("input"),
                         "description": known[w["name"]].description if w["name"] in known else "",
+                        **({"fact_check": w["_fact"]} if "_fact" in w else {}),
                     }
                     for w in state.get("pending", [])
                 ],

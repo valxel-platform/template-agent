@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # Which of those run without a person's approval: this agent's own list, never the server's
     # word for it (an MCP readOnlyHint is a hint). Everything else is proposed and approved first.
     read_only_tools: list[str] = Field(default_factory=list)
+    # The domain service's check tool (agent.yaml `domain.check`), set by the platform on deploy:
+    # every proposed change is checked against the product's domain standard first. Empty: none.
+    fact_check_tool: str = ""
     # Guardrails
     max_steps: int = 8  # model turns per run before a person is asked to take over
     # Durable runs: Postgres in deployed environments, in memory otherwise.
