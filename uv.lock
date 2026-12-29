@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -50,7 +50,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.4,<3" },
     { name = "confluent-kafka", specifier = ">=2.16,<3" },
-    { name = "fastapi", specifier = ">=0.163.1,<1" },
+    { name = "fastapi", specifier = ">=0.166.0,<1" },
     { name = "langgraph", specifier = ">=1.2.22,<2" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.2,<4" },
     { name = "mcp", specifier = ">=2.3,<3" },
@@ -683,7 +683,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.163.1"
+version = "0.166.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -694,9 +694,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a4/62/19000d0f3699cacaeffe8a3c4cc7046d87aac3291163ffeb2ef08b82d859/fastapi-0.163.1.tar.gz", hash = "sha256:3d364b02a68b67292e833ff2dfed3b8dc3aeadf73e271c15316c6c166668792f", size = 544796, upload-time = "2026-11-15T09:51:31.271Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f5/63/f2aeefc037d4057c2c8d81fe7f1062c62e62a33b3e04339a2b5f5e036e65/fastapi-0.166.0.tar.gz", hash = "sha256:187beb3fa5a749e0644fe90fd4b4cd9f0569e67dc04901b04da9a941a19c2db7", size = 562581, upload-time = "2026-12-09T00:21:14.793Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/20/b6/2424da1e40825d3fc54539621811f34e21472499677c9490e4967270e38e/fastapi-0.163.1-py3-none-any.whl", hash = "sha256:68f2d8050f5c3583121c0d203046cc7def5c16a7d6c43a0e7707a8ea610fe2d3", size = 154541, upload-time = "2026-11-15T09:51:29.726Z" },
+    { url = "https://files.pythonhosted.org/packages/df/48/610571d52434f658a11439e19273e8231c3de266533137153d998c017670/fastapi-0.166.0-py3-none-any.whl", hash = "sha256:1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011", size = 161541, upload-time = "2026-12-09T00:21:13.262Z" },
 ]
 
 [[package]]
