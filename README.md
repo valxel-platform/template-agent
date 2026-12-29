@@ -405,3 +405,11 @@ Discovery uses the current person's exchanged token and asks for no tool scope. 
 realm's default scopes grant no tool roles. Only expose catalog metadata suitable for every
 authenticated caller of that server. Each execution requests the exact mapped permission.
 The readiness probe checks /healthz at each configured origin, not user-specific permissions.
+
+## S19 routes
+In deployed environments the exact allowlist is partitioned into AGENT_READ_ONLY_TOOLS,
+AGENT_PROPOSAL_TOOLS (save only at the owner), and AGENT_DIRECT_ADRS (JSON object mapping
+each direct tool to an approved ADR). G4 owns the mapping. Direct and proposal tools must
+accept idempotency_key. The owner enforces limits and owns confirmations. Person-only
+actions have no entry. Never map a proposal route to an execution permission.
+Local fixtures without configured routes retain the original interrupt workflow.

@@ -31,6 +31,7 @@ class Tool:
     description: str
     input_schema: dict[str, Any]
     read_only: bool
+    route: str = "review"  # legacy local fixtures only
 
     def definition(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}
@@ -63,6 +64,7 @@ class McpToolHost:
         client_version: str = "",
         read_only: list[str] | None = None,
         permissions: dict[str, dict[str, str]] | None = None,
+        routes: dict[str, str] | None = None,
     ) -> None:
         self.servers = servers  # name -> URL or in-process server
         # How this agent names itself to the MCP servers it calls (clientInfo, sent with every
@@ -76,6 +78,7 @@ class McpToolHost:
         }
         self.exchange = exchange
         self.permissions = permissions or {}
+        self.routes = routes or {}
         self._tools: list[Tool] | None = None
 
     @classmethod
@@ -103,12 +106,31 @@ class McpToolHost:
                 server, sep, remote = name.partition("__")
                 if not sep or remote not in mappings.get(server, {}):
                     raise RuntimeError(f"Missing explicit tool permission for {name}")
+        direct = getattr(settings, "direct_adrs", {})
+        proposals = set(getattr(settings, "proposal_tools", []))
+        reads = set(settings.read_only_tools)
+        routes: dict[str, str] = {}
+        if direct or proposals or settings.environment not in ("", "local", "ci"):
+            if any(not adr.strip() for adr in direct.values()):
+                raise RuntimeError("Direct actions need an approved ADR")
+            if reads & proposals or reads & direct.keys() or proposals & direct.keys():
+                raise RuntimeError("A tool can have only one route")
+            routes = {k: "read" for k in reads}
+            routes.update(dict.fromkeys(proposals, "proposal"))
+            routes.update(dict.fromkeys(direct, "direct"))
+            if set(routes) != set(settings.allowed_tools):
+                raise RuntimeError("Every allowed tool needs exactly one G4 route")
+            for name in routes:
+                server, _, remote = name.partition("__")
+                if not remote or remote not in mappings.get(server, {}):
+                    raise RuntimeError(f"Missing explicit tool permission for {name}")
         return cls(
             {s.name: s.url for s in settings.mcp_servers},
             settings.allowed_tools,
             {s.name: (s.audience, *s.scopes()) for s in settings.mcp_servers},
             delegation.from_settings(settings),
             client_name=settings.name,
+            routes=routes,
             client_version=_version(),
             read_only=settings.read_only_tools,
             permissions={
@@ -190,13 +212,28 @@ class McpToolHost:
                     writes = bool(ann and (ann.read_only_hint is False or ann.destructive_hint))
                     read_only = listed and not writes
                     schema = getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {}
-                    found.append(Tool(name, server, t.name, t.description or "", dict(schema), read_only))
+                    route = self.routes.get(name, "review")
+                    if self.routes and name not in self.routes:
+                        continue
+                    if route == "read" and writes:
+                        continue
+                    if route in ("direct", "proposal") and "idempotency_key" not in schema.get(
+                        "properties", {}
+                    ):
+                        continue
+                    found.append(
+                        Tool(name, server, t.name, t.description or "", dict(schema), read_only, route)
+                    )
             if delegated:
                 return found
             self._tools = found
         return list(self._tools or [])
 
     def call(self, tool: Tool, args: dict[str, Any], idempotency_key: str) -> str:
+        if self.routes and (
+            tool.name != f"{tool.server}__{tool.remote_name}" or self.routes.get(tool.name) != tool.route
+        ):
+            raise ToolError("The approved tool route changed")
         payload = dict(args)
         if not tool.read_only and "idempotency_key" in tool.input_schema.get("properties", {}):
             payload["idempotency_key"] = idempotency_key

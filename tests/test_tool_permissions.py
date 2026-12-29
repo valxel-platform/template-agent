@@ -20,6 +20,8 @@ def configured() -> Settings:
             )
         ],
         allowed_tools=["care__read", "care__propose"],
+        read_only_tools=["care__read"],
+        proposal_tools=["care__propose"],
     )
 
 
@@ -74,3 +76,19 @@ def test_health_uses_no_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(httpx, "get", get)
     McpToolHost.from_settings(configured()).check_ready()
+
+
+def test_routes_are_design_inputs() -> None:
+    cfg = configured()
+    assert McpToolHost.from_settings(cfg).routes == {"care__read": "read", "care__propose": "proposal"}
+    cfg.direct_adrs = {"care__propose": "0007"}
+    with pytest.raises(RuntimeError, match="one route"):
+        McpToolHost.from_settings(cfg)
+    cfg.proposal_tools = []
+    assert McpToolHost.from_settings(cfg).routes["care__propose"] == "direct"
+    cfg.direct_adrs = {"care__propose": " "}
+    with pytest.raises(RuntimeError, match="approved ADR"):
+        McpToolHost.from_settings(cfg)
+    cfg.direct_adrs = {}
+    with pytest.raises(RuntimeError, match="exactly one"):
+        McpToolHost.from_settings(cfg)

@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     mcp_servers: list[McpServer] = Field(default_factory=list)
     # Deny by default: list each tool (or a server's tools, "care__*") this agent may use. Read
     # tools run by themselves; anything else waits for a person's approval.
+    # G4 output only. Keys are exact server__tool names. Direct actions require a named ADR.
+    direct_adrs: dict[str, str] = Field(default_factory=dict)
+    proposal_tools: list[str] = Field(default_factory=list)
     allowed_tools: list[str] = Field(default_factory=list)
     # Which of those run without a person's approval: this agent's own list, never the server's
     # word for it (an MCP readOnlyHint is a hint). Everything else is proposed and approved first.
