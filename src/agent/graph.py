@@ -484,10 +484,10 @@ def build_graph(
                     raise ToolError("No delegated action is available")
                 if fact_check and w.get("_fact", {}).get("verdict") != "true" and route == "direct":
                     raise ToolError("Direct change requires a positive fact check")
-                out = call_tool(tool, w.get("input") or {}, key)
+                tool_output = call_tool(tool, w.get("input") or {}, key)
                 if route == "proposal":
-                    out = "Proposal only. Await confirmation in the product app. " + out
-                results.append(_tool_result(w["id"], out, source=tool.name))
+                    tool_output = "Proposal only. Await confirmation in the product app. " + tool_output
+                results.append(_tool_result(w["id"], tool_output, source=tool.name))
                 trace.append(_event("tool_call", tool=tool.name, route=route, ok=True))
             except ToolError as exc:
                 results.append(_tool_result(w["id"], str(exc), error=True, source=tool.name))
