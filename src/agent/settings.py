@@ -16,6 +16,8 @@ class McpServer(BaseModel):
     # read_scope; approved changes get write_scope, so the server refuses a change made with a
     # read token. `scope` is the older single setting, used for both when they're unset.
     audience: str = ""
+    # Exact remote tool name -> G4-approved permission. No patterns.
+    permissions: dict[str, str] = Field(default_factory=dict)
     read_scope: str = ""
     write_scope: str = ""
     scope: str = ""
