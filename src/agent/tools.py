@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import anyio
+import httpx
 
 from . import delegation
 
@@ -29,6 +31,7 @@ class Tool:
     description: str
     input_schema: dict[str, Any]
     read_only: bool
+    route: str = "review"  # legacy local fixtures only
 
     def definition(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}
@@ -60,6 +63,8 @@ class McpToolHost:
         client_name: str = "valxel-agent",
         client_version: str = "",
         read_only: list[str] | None = None,
+        permissions: dict[str, dict[str, str]] | None = None,
+        routes: dict[str, str] | None = None,
     ) -> None:
         self.servers = servers  # name -> URL or in-process server
         # How this agent names itself to the MCP servers it calls (clientInfo, sent with every
@@ -72,6 +77,8 @@ class McpToolHost:
             k: (v[0], v[1], v[1]) if len(v) == 2 else (v[0], v[1], v[2]) for k, v in (audiences or {}).items()
         }
         self.exchange = exchange
+        self.permissions = permissions or {}
+        self.routes = routes or {}
         self._tools: list[Tool] | None = None
 
     @classmethod
@@ -85,20 +92,58 @@ class McpToolHost:
                     f"MCP servers without an audience: {', '.join(missing)}. Every call carries a token "
                     "exchanged for its one server (VX-17): set each server's audience"
                 )
+        mappings = {s.name: getattr(s, "permissions", {}) for s in settings.mcp_servers}
+        if len(mappings) != len(settings.mcp_servers):
+            raise RuntimeError("MCP server names must be unique")
+        for server, entries in mappings.items():
+            for name, permission in entries.items():
+                if not re.fullmatch(r"[A-Za-z_]\w{0,63}", name) or not re.fullmatch(
+                    r"[a-z][a-z0-9-]{0,30}\.[a-z][a-z0-9-]{0,30}", permission
+                ):
+                    raise RuntimeError(f"Invalid MCP permission mapping for {server}")
+        if settings.environment not in ("", "local", "ci"):
+            for name in settings.allowed_tools:
+                server, sep, remote = name.partition("__")
+                if not sep or remote not in mappings.get(server, {}):
+                    raise RuntimeError(f"Missing explicit tool permission for {name}")
+        direct = getattr(settings, "direct_adrs", {})
+        proposals = set(getattr(settings, "proposal_tools", []))
+        reads = set(settings.read_only_tools)
+        routes: dict[str, str] = {}
+        if direct or proposals or settings.environment not in ("", "local", "ci"):
+            if any(not adr.strip() for adr in direct.values()):
+                raise RuntimeError("Direct actions need an approved ADR")
+            if reads & proposals or reads & direct.keys() or proposals & direct.keys():
+                raise RuntimeError("A tool can have only one route")
+            routes = {k: "read" for k in reads}
+            routes.update(dict.fromkeys(proposals, "proposal"))
+            routes.update(dict.fromkeys(direct, "direct"))
+            if set(routes) != set(settings.allowed_tools):
+                raise RuntimeError("Every allowed tool needs exactly one G4 route")
+            for name in routes:
+                server, _, remote = name.partition("__")
+                if not remote or remote not in mappings.get(server, {}):
+                    raise RuntimeError(f"Missing explicit tool permission for {name}")
         return cls(
             {s.name: s.url for s in settings.mcp_servers},
             settings.allowed_tools,
             {s.name: (s.audience, *s.scopes()) for s in settings.mcp_servers},
             delegation.from_settings(settings),
             client_name=settings.name,
+            routes=routes,
             client_version=_version(),
             read_only=settings.read_only_tools,
+            permissions={
+                k: v for k, v in mappings.items() if v or settings.environment not in ("", "local", "ci")
+            },
         )
 
-    def bearer(self, server: str, *, listing: bool = False, write: bool = False) -> str | None:
+    def bearer(
+        self, server: str, *, listing: bool = False, write: bool = False, remote: str = ""
+    ) -> str | None:
         """The token for a call to `server`: for the person behind this step, exchanged for that
         server only, with its write scope for an approved change and its read scope otherwise.
-        Listing tools uses the agent's own identity (metadata, no records)."""
+        Discovery is delegated without a tool grant. Exact mappings supersede local legacy scopes."""
         audience, read_scope, write_scope = self.audiences.get(server, ("", "", ""))
         scope = write_scope if write else read_scope
         if not audience:
@@ -108,13 +153,26 @@ class McpToolHost:
                 f"{server} needs a token: set AGENT_TOKEN_URL and AGENT_CLIENT_ID"
             )
         if listing:
-            return self.exchange.for_agent(audience, scope)
+            scope = ""
+        elif server in self.permissions:
+            scope = self.permissions[server].get(remote, "")
+            if not scope or f"{server}__{remote}" not in self.allowed:
+                raise ToolError(f"No approved permission for {server}__{remote}")
         person = delegation.current()
         if not person:
             raise ToolError(f"No person to act for at {server}: a person needs to approve again")
         return self.exchange.for_person(person, audience, scope)
 
-    async def _session(self, server: str, fn: Any, listing: bool = False, write: bool = False) -> Any:
+    def check_ready(self) -> None:
+        """Readiness has no delegated identity. Probe health, never the protected catalog."""
+        for target in self.servers.values():
+            if isinstance(target, str):
+                url = httpx.URL(target).join("/healthz")
+                httpx.get(url, timeout=2.0, follow_redirects=False).raise_for_status()
+
+    async def _session(
+        self, server: str, fn: Any, listing: bool = False, write: bool = False, remote: str = ""
+    ) -> Any:
         from mcp.client.client import Client
         from mcp.client.streamable_http import (  # type: ignore[attr-defined]
             create_mcp_http_client,
@@ -123,7 +181,7 @@ class McpToolHost:
 
         target = self.servers[server]
         if isinstance(target, str):
-            token = self.bearer(server, listing=listing, write=write)
+            token = self.bearer(server, listing=listing, write=write, remote=remote)
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             target = streamable_http_client(target, http_client=create_mcp_http_client(headers=headers))
         from mcp.types import Implementation
@@ -133,7 +191,9 @@ class McpToolHost:
             return await fn(client)
 
     def tools(self) -> list[Tool]:
-        if self._tools is None:
+        # A network catalog may depend on the caller. Cache only in-process fixtures.
+        delegated = any(isinstance(t, str) for t in self.servers.values())
+        if self._tools is None or delegated:
             found: list[Tool] = []
             for server in self.servers:
 
@@ -152,11 +212,28 @@ class McpToolHost:
                     writes = bool(ann and (ann.read_only_hint is False or ann.destructive_hint))
                     read_only = listed and not writes
                     schema = getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {}
-                    found.append(Tool(name, server, t.name, t.description or "", dict(schema), read_only))
+                    route = self.routes.get(name, "review")
+                    if self.routes and name not in self.routes:
+                        continue
+                    if route == "read" and writes:
+                        continue
+                    if route in ("direct", "proposal") and "idempotency_key" not in schema.get(
+                        "properties", {}
+                    ):
+                        continue
+                    found.append(
+                        Tool(name, server, t.name, t.description or "", dict(schema), read_only, route)
+                    )
+            if delegated:
+                return found
             self._tools = found
-        return list(self._tools)
+        return list(self._tools or [])
 
     def call(self, tool: Tool, args: dict[str, Any], idempotency_key: str) -> str:
+        if self.routes and (
+            tool.name != f"{tool.server}__{tool.remote_name}" or self.routes.get(tool.name) != tool.route
+        ):
+            raise ToolError("The approved tool route changed")
         payload = dict(args)
         if not tool.read_only and "idempotency_key" in tool.input_schema.get("properties", {}):
             payload["idempotency_key"] = idempotency_key
@@ -164,7 +241,7 @@ class McpToolHost:
         async def go(c: Any) -> Any:
             return await c.call_tool(tool.remote_name, payload)
 
-        res = anyio.run(self._session, tool.server, go, False, not tool.read_only)
+        res = anyio.run(self._session, tool.server, go, False, not tool.read_only, tool.remote_name)
         text = "".join(getattr(b, "text", "") for b in getattr(res, "content", []) or [])
         if getattr(res, "is_error", None) or getattr(res, "isError", None):
             raise ToolError(text or f"{tool.name} failed")

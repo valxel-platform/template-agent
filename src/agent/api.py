@@ -642,6 +642,9 @@ def create_app(
     @app.get("/readyz")
     def readyz() -> dict[str, Any]:
         try:
+            if isinstance(tools, McpToolHost) and any(isinstance(t, str) for t in tools.servers.values()):
+                tools.check_ready()
+                return {"status": "ready", "servers": len(tools.servers)}
             n = len(tools.tools())
         except Exception as exc:
             raise HTTPException(503, f"MCP servers unreachable: {type(exc).__name__}") from exc

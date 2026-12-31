@@ -41,7 +41,7 @@ decline in the conversation.
 | Auth | OAuth 2.0 bearer tokens from the product's IdP: `agent:run` to start and read runs, `agent:review` to decide. A run is visible only to whoever started it and to reviewers of the same tenant (others get 404), and nobody approves a change they asked for themselves. |
 | Audit | Who started each run, who approved or rejected which changes, each change the agent applied (on whose behalf) and stops and resumes are published as audit records (CloudEvents, `valxel.audit.v1`) to the product's Kafka audit topic; the platform's audit sink keeps them in an append-only, hash-chained table and archives them to object storage. If a decision can't be recorded it isn't applied, and the run says so. The run's own trace (`GET /runs/{id}`) still shows every model turn, tool call and refusal. |
 | Tracing | OpenTelemetry: a span per run, model turn (`chat`, with model and token counts) and tool call (`execute_tool`), following the GenAI conventions and never carrying prompt or result text. Runs join the trace of the request that started them, and `traceparent` goes on to the gateway and MCP servers. Logs are JSON with `trace.id`. |
-| Observability | `/metrics` (runs started/finished, decisions, errors, and requests by route, client and status), `/healthz`, `/readyz` (MCP servers reachable). |
+| Observability | `/metrics` (runs started/finished, decisions, errors, and requests by route, client and status), `/healthz`, `/readyz` (MCP health endpoints reachable, no user token). |
 | Who calls it | Every API request is counted by route, OAuth client, calling app and status: a JSON log line (`agent.requests`), span attributes, and `agent_requests_total` / `agent_request_duration_seconds`. No person, ids or request bodies. The agent names itself (clientInfo) to the MCP servers it calls, so their usage records show which agent called. |
 | Data minimization | The prompt tells the model to repeat only what the next step needs; evals check it. |
 | Product events | `events.record("referral_triaged")`: the counter `valxel_events_total` on /metrics, a `valxel.events` summary line a minute, and per-flag counts. The SDLC tool proves in staging that a feature's goal events fire, reads goals from them after release, and compares users with the feature on against off. Attributes are categories; one that names or identifies a person raises. |
@@ -333,7 +333,7 @@ port and no other. The API port serves no metrics.
 | `AGENT_NAME` | `intake-agent` | Sent to the gateway as `x-valxel-agent` for budgets and usage |
 | `AGENT_GATEWAY_URL`, `AGENT_GATEWAY_KEY` | | The product's LLM gateway and this agent's key |
 | `AGENT_MODEL`, `AGENT_MAX_TOKENS` | `claude-sonnet-5-5`, `2048` | The gateway's model allowlist applies |
-| `AGENT_MCP_SERVERS` | `[]` | JSON list of `{name, url, audience, read_scope, write_scope}`: `audience` is the server's client in the realm; reads get `read_scope`, approved changes `write_scope` (the older `scope` sets both) |
+| `AGENT_MCP_SERVERS` | `[]` | JSON list of `{name, url, audience, permissions}`. Map each remote name to its G4 permission, e.g. `"permissions":{"find_patient":"care.read"}`. Deployed agents require exact `server__tool` allowlists. Server-wide scope settings are for legacy local fixtures only |
 | `AGENT_TOKEN_URL`, `AGENT_CLIENT_ID` | | The realm's token endpoint and this agent's client, for token exchange |
 | `AGENT_CLIENT_KEY_FILE`, `AGENT_CLIENT_KEY_ID` | | `private_key_jwt` client authentication (preferred), or `AGENT_CLIENT_SECRET` |
 | `AGENT_ALLOWED_TOOLS` | `[]` | fnmatch patterns on `<server>__<tool>`. Deny by default: list each tool (or `care__*`) the agent may use |
@@ -400,3 +400,16 @@ the image the same way, so a change that writes elsewhere or needs a privilege f
 
 The agent never runs model-written code itself. A design where it must goes through a separate
 code-execution sandbox (planned), never this pod.
+
+Discovery uses the current person's exchanged token and asks for no tool scope. Make sure the
+realm's default scopes grant no tool roles. Only expose catalog metadata suitable for every
+authenticated caller of that server. Each execution requests the exact mapped permission.
+The readiness probe checks /healthz at each configured origin, not user-specific permissions.
+
+## S19 routes
+In deployed environments the exact allowlist is partitioned into AGENT_READ_ONLY_TOOLS,
+AGENT_PROPOSAL_TOOLS (save only at the owner), and AGENT_DIRECT_ADRS (JSON object mapping
+each direct tool to an approved ADR). G4 owns the mapping. Direct and proposal tools must
+accept idempotency_key. The owner enforces limits and owns confirmations. Person-only
+actions have no entry. Never map a proposal route to an execution permission.
+Local fixtures without configured routes retain the original interrupt workflow.

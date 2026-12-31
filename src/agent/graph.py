@@ -462,6 +462,37 @@ def build_graph(
             writes, refused, fact_trace = check_facts(state["run_id"], writes, known)
             results += refused
             trace += fact_trace
+        # G4-bound writes do not take an approver token into the agent. A proposal
+        # only saves an instruction at the owner. Its decision is outside this graph.
+        review = []
+        for w in writes:
+            tool = known[w["name"]]
+            if tool.route == "review":
+                review.append(w)
+                continue
+            route = tool.route
+            key = f"{state['run_id']}:{w['id']}"
+            audit.record(
+                "agent.tool.request",
+                actor=me,
+                resource=resource(state),
+                on_behalf_of=requester(state),
+                details={"tool": tool.name, "route": route, "tool_call_id": w["id"]},
+            )
+            try:
+                if route not in ("proposal", "direct") or not requester(state):
+                    raise ToolError("No delegated action is available")
+                if fact_check and w.get("_fact", {}).get("verdict") != "true" and route == "direct":
+                    raise ToolError("Direct change requires a positive fact check")
+                tool_output = call_tool(tool, w.get("input") or {}, key)
+                if route == "proposal":
+                    tool_output = "Proposal only. Await confirmation in the product app. " + tool_output
+                results.append(_tool_result(w["id"], tool_output, source=tool.name))
+                trace.append(_event("tool_call", tool=tool.name, route=route, ok=True))
+            except ToolError as exc:
+                results.append(_tool_result(w["id"], str(exc), error=True, source=tool.name))
+                trace.append(_event("tool_call", tool=tool.name, route=route, ok=False))
+        writes = review
         if writes:
             say(
                 state["run_id"],
@@ -560,6 +591,8 @@ def build_graph(
                 continue
             outcome, reason = "success", ""
             try:
+                if w["name"] not in known or known[w["name"]].route != "review":
+                    raise ToolError("This pending change requires a new request")
                 out = call_tool(known[w["name"]], w.get("input") or {}, f"{state['run_id']}:{w['id']}")
                 results.append(_tool_result(w["id"], out, source=w["name"]))
                 trace.append(
@@ -572,7 +605,7 @@ def build_graph(
                 trace.append(
                     _event("tool_call", tool=w["name"], input=w.get("input"), ok=False, error=str(exc))
                 )
-                say(state["run_id"], "step", tool=w["name"], title=step_title(known[w["name"]]), ok=False)
+                say(state["run_id"], "step", tool=w["name"], title=w["name"], ok=False)
             # The MCP server audits the records it changed; this ties the change to the run,
             # the person it was done for and the approval.
             audit.record(

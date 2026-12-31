@@ -13,7 +13,7 @@ authorized party (`azp`). People's tokens are held in memory only, never in the 
 after a restart, a run that needs to call a tool again waits for a person (a new approval brings a
 fresh token).
 
-Listing a server's tools (tool metadata, no records) uses the agent's own client credentials.
+Listing tools exchanges the person's token for the server without requesting a tool scope.
 """
 
 from __future__ import annotations
@@ -97,13 +97,6 @@ class TokenExchange:
         if scope:
             form["scope"] = scope
         return self._cached(key, form, f"token exchange for {audience}")
-
-    def for_agent(self, audience: str, scope: str = "") -> str:
-        """The agent's own token (client credentials), for tool metadata only."""
-        form = {"grant_type": "client_credentials", "audience": audience}
-        if scope:
-            form["scope"] = scope
-        return self._cached(f"self:{audience}:{scope}", form, f"client credentials for {audience}")
 
     def _cached(self, key: str, form: dict[str, str], what: str) -> str:
         now = self.clock()

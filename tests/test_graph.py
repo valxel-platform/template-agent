@@ -273,3 +273,22 @@ def test_sources_start_again_at_the_persons_next_message() -> None:
     ]
     assert sources(msgs) == []
     assert sources(msgs[:4]) == [{"tool": "x", "tool_call_id": "a", "ok": True}]
+
+
+@pytest.mark.parametrize("route", ["direct", "proposal"])
+def test_configured_route_never_requests_an_approver_token(route: str) -> None:
+    class Fixture:
+        def tools(self) -> list[Tool]:
+            return [Tool("care__create_task", "care", "create_task", "fixture", {}, False, route)]
+
+        def call(self, tool: Tool, args: dict[str, Any], idempotency_key: str) -> str:
+            assert idempotency_key == "r1:tu_2"
+            return "saved"
+
+    model = ScriptedModel([reply(CREATE), reply(text("Saved."))])
+    graph = build_graph(model=model, tools=Fixture(), product="EMR", checkpointer=InMemorySaver())
+    graph.invoke({"run_id": "r1", "task": {"text": "test", "requested_by": "u1"}}, CFG)
+    state = graph.get_state(CFG)
+    assert not state.interrupts
+    assert any(t.get("route") == route and t.get("ok") for t in state.values["trace"])
+    assert ("Proposal only" in str(model.calls[-1]["messages"])) == (route == "proposal")

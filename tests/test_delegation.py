@@ -76,11 +76,6 @@ def test_a_persons_token_is_exchanged_for_the_server_and_cached(keycloak: Keyclo
     assert len(keycloak.requests) == 3
 
 
-def test_the_agents_own_identity_is_for_tool_metadata(keycloak: Keycloak) -> None:
-    exchange(keycloak).for_agent("emr-care-mcp")
-    assert keycloak.requests[0]["form"] == {"grant_type": "client_credentials", "audience": "emr-care-mcp"}
-
-
 def test_a_signed_assertion_replaces_the_secret(keycloak: Keycloak, tmp_path: Any) -> None:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = tmp_path / "key.pem"
@@ -130,8 +125,10 @@ def test_every_call_to_a_server_acts_for_the_person_behind_the_step(keycloak: Ke
     with delegation.acting_for("nurse-token"):
         assert host.bearer("care") == "exchanged-1"
     assert keycloak.requests[-1]["form"]["subject_token"] == "nurse-token"
-    host.bearer("care", listing=True)
-    assert keycloak.requests[-1]["form"]["grant_type"] == "client_credentials"
+    with delegation.acting_for("nurse-token"):
+        host.bearer("care", listing=True)
+    assert keycloak.requests[-1]["form"]["subject_token"] == "nurse-token"
+    assert "scope" not in keycloak.requests[-1]["form"]
     assert McpToolHost({"local": "http://x"}, ["*"]).bearer("local") is None  # outside the realm
     no_exchange = McpToolHost({"care": "https://care"}, ["*"], {"care": ("emr-care-mcp", "")})
     with pytest.raises(delegation.DelegationError, match="AGENT_TOKEN_URL"):
